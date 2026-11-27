@@ -10,7 +10,8 @@ Letzte Aktualisierung: **2026-11-27**
 | **M3** | Live-Vorschau über dieselbe Pipeline (`libmpv` + Pipe) | `done` |
 | **M4** | Avalonia Desktop-UI, Drag & Drop & Sync-Werkzeuge | `done` |
 | **M5** | Erweiterte Sync-Hilfen (A/B Stereo-Compare & Wellenform) | `done` |
-| **M6** | Batch-Workflow, Feinschliff & Cross-Platform-Packaging | `planned` |
+| **M6** | Feinschliff, Playback-UX, Mehrpunkt-FFT-Auto-Sync & Packaging | `done` |
+| **M7** | Batch-Workflow & Export-Queue | `planned` |
 
 ---
 
@@ -97,12 +98,28 @@ Letzte Aktualisierung: **2026-11-27**
 
 ---
 
-## M6 — Batch-Workflow, Feinschliff & Cross-Platform-Packaging (`planned`)
-- **Ziel**: Komfort für ganze Serien-Ordner und saubere Auslieferung auf Windows, Linux und macOS.
+## M6 — Feinschliff, Playback-UX, Mehrpunkt-FFT-Auto-Sync & Packaging (`done`)
+- **Ziel**: Präzisere Vorschau-Steuerung ohne unerwartetes Autoplay, mitlaufende Wellenform und automatische Mehrpunkt-Erkennung von Offset & FPS-Drift.
+- **Umgesetzt**:
+  1. **Playback-Feinschliff**:
+     - Erhalt des Play/Pause-Zustands (`IsPlaying` / `LoadUrl(..., startPaused: !IsPlaying)`): Beim Spulen (`-1s`, `+1s`, `±1 Fr`, Timeline) sowie beim Ändern von Delay/Stretch/Spuren läuft die Wiedergabe nicht mehr ungewollt los, wenn der Player pausiert ist.
+     - Direkte `-1s`- und `+1s`-Buttons in der Transportleiste ergänzt.
+  2. **Live-Wellenform beim Abspielen**: Kontinuierliches Nachführen der `±5 s`-Wellenform während laufender Wiedergabe (~0,9 s Intervall, ohne überlappende FFmpeg-Aufrufe).
+  3. **Mehrpunkt-FFT-Kreuzkorrelation (`AutoSyncAnalyzer` + `FastFft`)**:
+     - Extrahiert über den gemeinsamen `FfmpegPcmReader` kurze 8-kHz-Mono-PCM-Fenster an 3–4 Ankerpunkten (z. B. 10 %, 35 %, 65 %, 90 %), bildet 200-Hz-Onset/RMS-Hüllkurven (sprachunabhängige Korrelation über Kadenz, Musik & Effekte) und testet Hypothesen (1,0 sowie Standard-FPS-Verhältnisse wie `25 ↔ 23,976` + lineare Regression).
+     - UI-Button `Auto-Sync (FFT)` mit Fortschritts- & Konfidenz-Anzeige direkt im Sync-Panel.
+  4. **Cross-Platform-Packaging-Doku**: Publish- und Laufzeit-Anleitung für Windows, Linux und macOS in [`README.md`](../README.md) ergänzt.
+  5. **Tests**: `AutoSyncAnalyzerTests` (FFT-Lag-Test, 45-Minuten-Drift-Simulation, echter FFmpeg-PAL-NTSC-Integrationstest).
+- **Verifiziert**:
+  - `dotnet build` mit `0` Warnungen und `0` Fehlern.
+  - `dotnet test` mit `31/31` bestandenen Tests.
+
+---
+
+## M7 — Batch-Workflow & Export-Queue (`planned`)
+- **Ziel**: Komfort für ganze Serien-Ordner (wie `Racing Docs` oder `Sample.Series`) nach Abschluss des Einzel-Workflows.
 - **Aufgaben**:
-  1. Serien-/Ordner-Assistent bzw. Export-Queue (z. B. Übernahme von Spur-Regeln und FPS-Presets auf mehrere Episoden eines Ordners).
-  2. Umfangreiche Fehlerbehandlung (fehlende Binaries, defekte Streams, abgebrochene Exporte).
-  3. Cross-Platform-Validierung und Packaging-Anleitung / Build-Skripte für Win/Linux/macOS.
+  1. Serien-/Ordner-Assistent bzw. Export-Queue (z. B. Übernahme von Spur-Regeln, Metadaten und FPS-Presets oder Auto-Sync auf mehrere Episoden eines Ordners).
+  2. Sequentielle Queue-Abarbeitung mit Gesamtfortschritt und Einzel-Logs.
 - **Akzeptanzkriterien**:
-  - Serien-Episoden lassen sich zügig nacheinander oder über Queue abarbeiten.
-  - Builds für Windows, Linux und macOS dokumentiert und verifiziert.
+  - Serien-Episoden lassen sich zügig nacheinander über eine Queue abarbeiten.

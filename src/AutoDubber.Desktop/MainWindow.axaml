@@ -144,10 +144,22 @@
                 BorderBrush="#33FFFFFF"
                 IsEnabled="{Binding HasSelectedAdditionalSource}">
           <StackPanel Spacing="8">
-            <Grid ColumnDefinitions="*,Auto">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
               <TextBlock Grid.Column="0" Text="SYNC-ANPASSUNG (für ausgewählte Zusatzdatei)" FontSize="11" FontWeight="Bold" Opacity="0.8" VerticalAlignment="Center" />
-              <Button Grid.Column="1" Content="Zurücksetzen" Padding="8,3" Command="{Binding ResetSyncCommand}" />
+              <Button Grid.Column="1"
+                      Content="Auto-Sync (FFT)"
+                      Padding="10,3"
+                      FontWeight="SemiBold"
+                      IsEnabled="{Binding !IsAnalyzingSync}"
+                      Command="{Binding RunAutoSyncCommand}" />
+              <Button Grid.Column="2" Content="Zurücksetzen" Padding="8,3" Command="{Binding ResetSyncCommand}" />
             </Grid>
+
+            <TextBlock Text="{Binding AutoSyncResultText}"
+                       IsVisible="{Binding AutoSyncResultText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                       FontSize="11"
+                       Foreground="#8ED0FF"
+                       TextWrapping="Wrap" />
 
             <!-- Offset row -->
             <StackPanel Orientation="Horizontal" Spacing="4">
@@ -241,17 +253,23 @@
               <TextBlock Grid.Column="2" Text="{Binding TotalTimeText}" VerticalAlignment="Center" FontFamily="Consolas,Monospace" />
             </Grid>
 
-            <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="6">
-              <Button Grid.Column="0" Content="{Binding PlayPauseText}" MinWidth="68" Command="{Binding TogglePlayPauseCommand}" />
-              <Button Grid.Column="1" Content="-1 Fr" Command="{Binding FrameStepBackCommand}" />
-              <Button Grid.Column="2" Content="+1 Fr" Command="{Binding FrameStepForwardCommand}" />
-              <Button Grid.Column="3" Content="↻ Neu laden" Command="{Binding ReloadPreviewNowCommand}" />
-              <ToggleButton Grid.Column="4"
+            <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="5">
+              <Button Grid.Column="0" Content="{Binding PlayPauseText}" MinWidth="64" Command="{Binding TogglePlayPauseCommand}" />
+              <Button Grid.Column="1" Content="-1s" Padding="7,4" Command="{Binding SeekRelativeCommand}">
+                <Button.CommandParameter><x:Double>-1</x:Double></Button.CommandParameter>
+              </Button>
+              <Button Grid.Column="2" Content="+1s" Padding="7,4" Command="{Binding SeekRelativeCommand}">
+                <Button.CommandParameter><x:Double>1</x:Double></Button.CommandParameter>
+              </Button>
+              <Button Grid.Column="3" Content="-1 Fr" Padding="7,4" Command="{Binding FrameStepBackCommand}" />
+              <Button Grid.Column="4" Content="+1 Fr" Padding="7,4" Command="{Binding FrameStepForwardCommand}" />
+              <Button Grid.Column="5" Content="↻ Neu" Padding="7,4" Command="{Binding ReloadPreviewNowCommand}" />
+              <ToggleButton Grid.Column="6"
                             Content="A/B Compare (L=Haupt / R=Zusatz)"
                             IsChecked="{Binding IsCompareModeEnabled}"
                             ToolTip.Tip="Nur Vorschau: Linker Kanal = Haupt-Audio, Rechter Kanal = ausgewählte Zusatzspur" />
-              <TextBlock Grid.Column="6" Text="Lautstärke:" VerticalAlignment="Center" FontSize="12" Opacity="0.8" />
-              <Slider Grid.Column="7" Width="100" Minimum="0" Maximum="120" Value="{Binding VolumePercent}" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="8" Text="Lautstärke:" VerticalAlignment="Center" FontSize="12" Opacity="0.8" />
+              <Slider Grid.Column="9" Width="90" Minimum="0" Maximum="120" Value="{Binding VolumePercent}" VerticalAlignment="Center" />
             </Grid>
 
             <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto,*,Auto" ColumnSpacing="8">

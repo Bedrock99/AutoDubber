@@ -52,9 +52,10 @@ public sealed class LibMpvPlayer : IDisposable
     public event Action? FileLoaded;
     public event Action<string?>? EndFile;
 
-    public void LoadUrl(Uri streamUrl)
+    public void LoadUrl(Uri streamUrl, bool startPaused = true)
     {
         ArgumentNullException.ThrowIfNull(streamUrl);
+        SetProperty("pause", startPaused ? "yes" : "no");
         SendCommand("loadfile", streamUrl.ToString(), "replace");
     }
 
@@ -150,6 +151,7 @@ public sealed class LibMpvPlayer : IDisposable
     private void ConfigureAndInitialize(IntPtr windowHandle)
     {
         SetOption("wid", windowHandle.ToInt64().ToString(CultureInfo.InvariantCulture));
+        SetOption("pause", "yes");
         SetOption("keep-open", "yes");
         SetOption("idle", "yes");
         SetOption("osc", "no");

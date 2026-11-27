@@ -26,6 +26,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private CancellationTokenSource? _waveformCts;
     private TimeSpan _currentMasterPosition = TimeSpan.Zero;
     private TimeSpan _previewBaseSeek = TimeSpan.Zero;
+    private TimeSpan _lastWaveformCenter = TimeSpan.MinValue;
+    private int _waveformUpdateInFlight;
     private bool _suppressPlayerTrackSync;
     private bool _isTimelineDragging;
     private bool _disposed;
@@ -73,7 +75,21 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private string _totalTimeText = "00:00:00";
 
     [ObservableProperty]
+    private bool _isPlaying;
+
+    [ObservableProperty]
     private string _playPauseText = "Play";
+
+    [ObservableProperty]
+    private bool _isAnalyzingSync;
+
+    [ObservableProperty]
+    private string _autoSyncResultText = string.Empty;
+
+    partial void OnIsPlayingChanged(bool value)
+    {
+        PlayPauseText = value ? "Pause" : "Play";
+    }
 
     [ObservableProperty]
     private double _volumePercent = 100.0;
@@ -199,12 +215,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                     TimelineValue = Math.Clamp(master.TotalSeconds, 0, TimelineMaximum);
                 }
             });
-        };
 
-        player.PauseChanged += paused =>
-        {
-            if (_disposed) return;
-            _dispatchToUi(() => PlayPauseText = paused ? "Play" : "Pause");
+            if (ShowWaveform && IsPlaying &&
+                Math.Abs((master - _lastWaveformCenter).TotalSeconds) >= 0.9 &&
+                Interlocked.CompareExchange(ref _waveformUpdateInFlight, 1, 0) == 0)
+            {
+                _ = RefreshWaveformFromPlaybackTickAsync(master);
+            }
         };
 
         player.FileLoaded += () =>
@@ -213,7 +230,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             _dispatchToUi(() =>
             {
                 ApplySelectedTracksToPlayer();
-                StatusText = "Live-Vorschau aktiv (Single Pipeline)";
+                if (!IsPlaying)
+                {
+                    _player?.Pause();
+                }
+                StatusText = IsPlaying
+                    ? "Live-Vorschau aktiv (Single Pipeline)"
+                    : "Vorschau pausiert (Single Pipeline)";
             });
         };
 
@@ -407,19 +430,103 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     }
 
     [RelayCommand]
+    private async Task RunAutoSyncAsync()
+    {
+        if (IsAnalyzingSync || _project.PrimarySource is null || SelectedAdditionalSource is null)
+        {
+            return;
+        }
+
+        MediaTrack? primaryAudio = _project.PrimarySource.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Audio);
+        MediaTrack? additionalAudio = SelectedAdditionalSource.Model.Source.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Audio);
+
+        if (primaryAudio is null || additionalAudio is null)
+        {
+            StatusText = "Auto-Sync benötigt je eine Audiospur in Haupt- und Zusatzdatei.";
+            return;
+        }
+
+        IsAnalyzingSync = true;
+        AutoSyncResultText = "Analysiere Audio-Ankerpunkte (8 kHz FFT)…";
+        StatusText = "Auto-Sync läuft…";
+
+        try
+        {
+            var analyzer = new AutoSyncAnalyzer();
+            StretchMode mode = SelectedAdditionalSource.PreservePitch
+                ? StretchMode.PreservePitch
+                : StretchMode.SpeedAndPitch;
+
+            var progress = new Progress<string>(msg => _dispatchToUi(() => AutoSyncResultText = msg));
+            AutoSyncResult result = await analyzer.AnalyzeAsync(
+                _project.PrimarySource,
+                primaryAudio,
+                SelectedAdditionalSource.Model.Source,
+                additionalAudio,
+                mode,
+                progress);
+
+            SelectedAdditionalSource.ApplySyncSilently(result.RecommendedSync);
+            AutoSyncResultText = result.Summary;
+            StatusText = "Auto-Sync (FFT) angewendet.";
+            RequestDebouncedPreviewReload(immediate: true);
+            if (ShowWaveform)
+            {
+                _ = RefreshWaveformAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            AutoSyncResultText = $"Auto-Sync fehlgeschlagen: {ex.Message}";
+            StatusText = "Auto-Sync fehlgeschlagen.";
+        }
+        finally
+        {
+            IsAnalyzingSync = false;
+        }
+    }
+
+    [RelayCommand]
     private void ReloadPreviewNow() => RequestDebouncedPreviewReload(immediate: true);
 
     [RelayCommand]
     private Task RefreshWaveformManualAsync() => RefreshWaveformAsync();
 
     [RelayCommand]
-    private void TogglePlayPause() => _player?.TogglePause();
+    private void TogglePlayPause()
+    {
+        IsPlaying = !IsPlaying;
+        if (IsPlaying)
+        {
+            _player?.Play();
+        }
+        else
+        {
+            _player?.Pause();
+        }
+    }
 
     [RelayCommand]
-    private void FrameStepBack() => _player?.FrameStepBackward();
+    private Task SeekRelativeAsync(double deltaSeconds)
+    {
+        if (_project.PrimarySource is null) return Task.CompletedTask;
+        double targetSec = Math.Clamp(_currentMasterPosition.TotalSeconds + deltaSeconds, 0, TimelineMaximum);
+        return StartPreviewAtAsync(TimeSpan.FromSeconds(targetSec));
+    }
 
     [RelayCommand]
-    private void FrameStepForward() => _player?.FrameStepForward();
+    private void FrameStepBack()
+    {
+        IsPlaying = false;
+        _player?.FrameStepBackward();
+    }
+
+    [RelayCommand]
+    private void FrameStepForward()
+    {
+        IsPlaying = false;
+        _player?.FrameStepForward();
+    }
 
     public void BeginTimelineDrag() => _isTimelineDragging = true;
 
@@ -723,6 +830,37 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             return;
         }
 
+        CancellationTokenSource? prev = Interlocked.Exchange(ref _waveformCts, new CancellationTokenSource());
+        prev?.Cancel();
+        prev?.Dispose();
+        CancellationToken ct = _waveformCts!.Token;
+
+        TimeSpan center = centerOverride ?? _currentMasterPosition;
+        _lastWaveformCenter = center;
+        await ExtractAndApplyWaveformAsync(center, ct).ConfigureAwait(false);
+    }
+
+    private async Task RefreshWaveformFromPlaybackTickAsync(TimeSpan center)
+    {
+        try
+        {
+            _lastWaveformCenter = center;
+            CancellationToken ct = _waveformCts?.Token ?? CancellationToken.None;
+            await ExtractAndApplyWaveformAsync(center, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _waveformUpdateInFlight, 0);
+        }
+    }
+
+    private async Task ExtractAndApplyWaveformAsync(TimeSpan center, CancellationToken ct)
+    {
+        if (!ShowWaveform || _project.PrimarySource is null)
+        {
+            return;
+        }
+
         MediaTrack? primaryAudio = _project.PrimarySource.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Audio);
         AdditionalMediaSource? additional = SelectedAdditionalSource?.Model ?? _project.AdditionalSources.FirstOrDefault();
         MediaTrack? additionalAudio = additional?.Source.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Audio);
@@ -732,12 +870,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             return;
         }
 
-        CancellationTokenSource? prev = Interlocked.Exchange(ref _waveformCts, new CancellationTokenSource());
-        prev?.Cancel();
-        prev?.Dispose();
-        CancellationToken ct = _waveformCts!.Token;
-
-        TimeSpan center = centerOverride ?? _currentMasterPosition;
         var halfWindow = TimeSpan.FromSeconds(5);
 
         try
@@ -789,8 +921,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
             if (_player is not null)
             {
-                _player.LoadUrl(session.StreamUrl);
-                _player.Play();
+                _player.LoadUrl(session.StreamUrl, startPaused: !IsPlaying);
             }
         });
     }

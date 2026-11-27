@@ -6,7 +6,10 @@ Plattformübergreifendes Desktop-Tool in **C# / .NET 10** (Avalonia UI + FFmpeg 
 
 - **.NET 10 SDK** (`10.0.x`)
 - **`ffmpeg` & `ffprobe`** im `PATH`
-- **`libmpv`** *(ab Meilenstein M3 für die eingebettete Live-Vorschau)*
+- **`libmpv`**:
+  - **Windows**: Wird automatisch über das NuGet-Paket `Endpne.LibMPV.Windows` mitgeliefert (`libmpv/win-x64/libmpv-2.dll`).
+  - **Linux**: Systempaket installieren (z. B. `sudo apt install libmpv2` oder `mpv` / `libmpv-dev`).
+  - **macOS**: Über Homebrew installieren (`brew install mpv`).
 
 ## Schnellstart
 
@@ -27,6 +30,19 @@ Tests ausführen:
 
 ```bash
 dotnet test
+```
+
+## Release-Build / Packaging
+
+```bash
+# Windows (x64)
+dotnet publish src/AutoDubber.Desktop/AutoDubber.Desktop.csproj -c Release -r win-x64 --self-contained false
+
+# Linux (x64, setzt ffmpeg + libmpv.so.2 im System voraus)
+dotnet publish src/AutoDubber.Desktop/AutoDubber.Desktop.csproj -c Release -r linux-x64 --self-contained false
+
+# macOS (Apple Silicon, setzt ffmpeg + brew mpv voraus)
+dotnet publish src/AutoDubber.Desktop/AutoDubber.Desktop.csproj -c Release -r osx-arm64 --self-contained false
 ```
 
 ## Projektstruktur

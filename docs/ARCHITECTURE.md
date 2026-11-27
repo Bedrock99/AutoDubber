@@ -92,7 +92,7 @@ AutoDubber.slnx
 │   ├── AutoDubber.Core/              # Plattformunabhängige Medien- & Pipeline-Logik
 │   │   ├── Models/MediaModels.cs     # DubProject, MediaSource, MediaTrack, OutputTrackConfig, SyncSettings
 │   │   ├── Tools/ToolLocator.cs      # Auflösung & Fähigkeitsprüfung von ffmpeg/ffprobe aus PATH
-│   │   ├── Sync/                      # SyncMath.cs + AudioWaveformExtractor.cs (Peak-Extraktion für visuelles Sync-Overlay)
+│   │   ├── Sync/                      # SyncMath.cs, FfmpegPcmReader.cs, AudioWaveformExtractor.cs, FastFft.cs, AutoSyncAnalyzer.cs
 │   │   ├── Inspection/FFprobeInspector.cs # Stream-, FPS-, Kapitel-, Disposition- & Tag-Analyse
 │   │   ├── Serialization/ProjectSerializer.cs # Projekt-Speichern/Laden (.autodubber.json)
 │   │   ├── Subtitles/SubtitleTimeTransformer.cs # SRT & ASS/SSA Timecode-Transformation
@@ -103,5 +103,5 @@ AutoDubber.slnx
 │       ├── ViewModels/               # MainWindowViewModel, AdditionalSourceViewModel, OutputTrackViewModel
 │       └── Views/                    # MainWindow, MpvVideoView (NativeControlHost), WaveformCompareView
 └── tests/
-    └── AutoDubber.Core.Tests/        # xUnit-Tests (FFprobeInspector, SyncMath, AudioWaveformExtractor, Subtitles, PipelineCompiler, MkvExporter, PreviewStreamSession, ProjectSerializer)
+    └── AutoDubber.Core.Tests/        # xUnit-Tests (FFprobeInspector, SyncMath, AudioWaveformExtractor, AutoSyncAnalyzer, Subtitles, PipelineCompiler, MkvExporter, PreviewStreamSession, ProjectSerializer)
 ```

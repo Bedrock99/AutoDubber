@@ -3,10 +3,10 @@
   "project": {
     "name": "AutoDubber",
     "description": "Cross-platform .NET 10 tool for muxing a high-quality primary video with additional audio/subtitle tracks, featuring offset/stretch sync and a unified FFmpeg pipeline for both live preview and final MKV export.",
-    "lastUpdated": "2026-11-27T16:51:20+01:00",
-    "currentPhase": "milestone_5_completed",
-    "currentMilestoneId": "M5",
-    "nextMilestoneId": "M6"
+    "lastUpdated": "2026-11-27T17:07:25+01:00",
+    "currentPhase": "milestone_6_completed",
+    "currentMilestoneId": "M6",
+    "nextMilestoneId": "M7"
   },
   "decisions": {
     "runtime": ".NET 10 (net10.0)",
@@ -44,8 +44,8 @@
     },
     "lastVerifiedTests": {
       "command": "dotnet test --verbosity normal",
-      "total": 27,
-      "passed": 27,
+      "total": 31,
+      "passed": 31,
       "failed": 0
     }
   },
@@ -151,16 +151,30 @@
     },
     {
       "id": "M6",
-      "title": "Batch-Workflow, Feinschliff & Cross-Platform-Packaging",
-      "status": "planned",
+      "title": "Feinschliff, Playback-UX, Mehrpunkt-FFT-Auto-Sync & Packaging",
+      "status": "done",
       "tasks": [
-        { "id": "M6-1", "title": "Serien-/Ordner-Workflow und Export-Queue umsetzen", "status": "planned" },
-        { "id": "M6-2", "title": "Fehlerbehandlung und Edge-Case-Härtung abschließen", "status": "planned" },
-        { "id": "M6-3", "title": "Cross-Platform-Tests und Packaging-Doku für Windows/Linux/macOS erstellen", "status": "planned" }
+        { "id": "M6-1", "title": "Pause-Zustand beim Spulen und bei Sync-Änderungen bewahren (kein ungewolltes Autoplay)", "status": "done" },
+        { "id": "M6-2", "title": "-1s/+1s Seek-Buttons und kontinuierliche Wellenform-Aktualisierung während Playback umsetzen", "status": "done" },
+        { "id": "M6-3", "title": "Mehrpunkt-FFT-Kreuzkorrelation (8 kHz Mono -> 200 Hz Onset-Envelope) zur automatischen Erkennung von Offset & FPS-Drift (z. B. 25 vs 23,976) implementieren", "status": "done" },
+        { "id": "M6-4", "title": "Cross-Platform-Packaging- und Publish-Doku für Windows/Linux/macOS in README.md ergänzen", "status": "done" }
       ],
       "acceptanceCriteria": [
-        "Mehrere Episoden lassen sich effizient hintereinander bzw. per Queue verarbeiten.",
-        "Build- und Laufanleitung für alle drei Zielplattformen liegt vor."
+        "Delay-Änderungen und Spulen starten bei pausierter Vorschau niemals automatisch die Wiedergabe.",
+        "Mehrpunkt-FFT-Auto-Sync erkennt sowohl konstante Offsets als auch PAL/NTSC-Speedups zuverlässig.",
+        "dotnet build und dotnet test (31/31) bestehen ohne Fehler."
+      ]
+    },
+    {
+      "id": "M7",
+      "title": "Batch-Workflow & Export-Queue",
+      "status": "planned",
+      "tasks": [
+        { "id": "M7-1", "title": "Serien-/Ordner-Assistent und Export-Queue umsetzen", "status": "planned" },
+        { "id": "M7-2", "title": "Übernahme von Spur-Regeln, FPS-Presets oder Auto-Sync auf mehrere Episoden integrieren", "status": "planned" }
+      ],
+      "acceptanceCriteria": [
+        "Mehrere Episoden eines Ordners lassen sich effizient über eine Export-Queue abarbeiten."
       ]
     }
   ]
