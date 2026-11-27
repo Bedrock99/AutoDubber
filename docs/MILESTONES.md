@@ -6,7 +6,7 @@ Letzte Aktualisierung: **2026-11-27**
 | :--- | :--- | :--- |
 | **M0** | Konzept & Dokumentations-Basis | `done` |
 | **M1** | Solution-Setup, Domain-Modell & FFprobe-Inspektion | `done` |
-| **M2** | Single-Pipeline-Compiler & MKV-Export | `planned` |
+| **M2** | Single-Pipeline-Compiler & MKV-Export | `done` |
 | **M3** | Live-Vorschau über dieselbe Pipeline (`libmpv` + Pipe) | `planned` |
 | **M4** | Avalonia Desktop-UI, Drag & Drop & Sync-Werkzeuge | `planned` |
 | **M5** | Erweiterte Sync-Hilfen (A/B Stereo-Compare & Wellenform) | `planned` |
@@ -36,21 +36,21 @@ Letzte Aktualisierung: **2026-11-27**
 
 ---
 
-## M2 — Single-Pipeline-Compiler & MKV-Export (`planned`)
+## M2 — Single-Pipeline-Compiler & MKV-Export (`done`)
 - **Ziel**: Zentraler `MediaPipelineCompiler`, der aus `DubProject` einen deterministischen FFmpeg-Bauplan erzeugt und damit eine valide `.mkv`-Datei exportiert.
-- **Aufgaben**:
-  1. `MediaPipelineCompiler` entwickeln (`PipelineSpec` mit Inputs, Stream-Mappings, Filtergraphen, Metadaten).
-  2. Video-Stream-Copy (`-c:v copy`) und verlustfreien Audio-Copy für unveränderte bzw. nur per `-itsoffset` verschobene Spuren implementieren.
-  3. Audio-Stretch/Compress-Filtergraph implementieren:
+- **Umgesetzt**:
+  1. `MediaPipelineCompiler` und `PipelineSpec` entwickelt (`PipelineInput`, `OutputStreamPlan`, `SubtitlePreparationTask`, `AudioExportOptions`, `PipelineCompileOptions`).
+  2. Video-Stream-Copy (`-c:v copy`), verlustfreien Audio-Copy bei positivem Offset (`-itsoffset`) bzw. negativem Offset (`-ss` Pre-Input-Seek) sowie explizite `-disposition`-Zurücksetzung implementiert.
+  3. Audio-Stretch/Compress-Filtergraph implementiert:
      - Modus *Speed + Pitch* (`asetrate` + `aresample`)
-     - Modus *Tempo ohne Pitch* (`rubberband` mit Fallback `atempo`)
-     - Kombination aus Stretch + Offset (inkl. negativem/positivem Versatz).
-  4. Text-Untertitel-Resync (`SRT`, `ASS/SSA`) auf Timecode-Ebene implementieren.
-  5. `MkvExporter` mit Fortschritts-Streaming (`-progress pipe:1`) und Abbruch-Unterstützung bauen.
-  6. Unit-Tests für Filtergraph-Generierung, Seek-Umrechnung und SRT/ASS-Transformation erstellen; Integrationstest mit realem MKV-Export.
-- **Akzeptanzkriterien**:
-  - Exportierte MKV enthält exakt die ausgewählten Spuren in gewählter Reihenfolge mit korrekten Sprach-/Titel-/Default-/Forced-Flags.
-  - Offset und Stretch (inkl. PAL `25 → 23,976 fps`) sind im Export nachweisbar synchron.
+     - Modus *Tempo ohne Pitch* (`rubberband` mit verkettetem `atempo`-Fallback)
+     - Kombination aus Stretch + Offset (`adelay=delays=...:all=1`), plus `-itsscale`-Unterstützung für gestretchte Bitmap-Untertitel.
+  4. `SubtitleTimeTransformer` für `SRT` und `ASS/SSA` (Timecode-Transformation, Clamping/Dropping negativer Cues) implementiert.
+  5. `MkvExporter` mit Container-Untertitel-Extraktion, Fortschritts-Streaming (`-progress pipe:1`), atomarem Temp-to-Target-Move und `CancellationToken`-Unterstützung gebaut.
+  6. Unit- & Integrationstests (`SubtitleTimeTransformerTests`, `MediaPipelineCompilerTests`, `MkvExporterIntegrationTests`) erstellt.
+- **Verifiziert**:
+  - `dotnet build` mit `0` Warnungen und `0` Fehlern.
+  - `dotnet test` mit `20/20` bestandenen Tests inkl. echtem synthetischen End-to-End-MKV-Export und Preview-Seek-Validierung.
 
 ---
 

@@ -3,10 +3,10 @@
   "project": {
     "name": "AutoDubber",
     "description": "Cross-platform .NET 10 tool for muxing a high-quality primary video with additional audio/subtitle tracks, featuring offset/stretch sync and a unified FFmpeg pipeline for both live preview and final MKV export.",
-    "lastUpdated": "2026-11-27T16:01:15+01:00",
-    "currentPhase": "milestone_1_completed",
-    "currentMilestoneId": "M1",
-    "nextMilestoneId": "M2"
+    "lastUpdated": "2026-11-27T16:13:20+01:00",
+    "currentPhase": "milestone_2_completed",
+    "currentMilestoneId": "M2",
+    "nextMilestoneId": "M3"
   },
   "decisions": {
     "runtime": ".NET 10 (net10.0)",
@@ -43,8 +43,8 @@
     },
     "lastVerifiedTests": {
       "command": "dotnet test --verbosity normal",
-      "total": 11,
-      "passed": 11,
+      "total": 20,
+      "passed": 20,
       "failed": 0
     }
   },
@@ -92,14 +92,14 @@
     {
       "id": "M2",
       "title": "Single-Pipeline-Compiler & MKV-Export",
-      "status": "planned",
+      "status": "done",
       "tasks": [
-        { "id": "M2-1", "title": "MediaPipelineCompiler und PipelineSpec entwerfen", "status": "planned" },
-        { "id": "M2-2", "title": "Video-Stream-Copy (-c:v copy) und Copy/Offset-Pfade umsetzen", "status": "planned" },
-        { "id": "M2-3", "title": "Audio-Filtergraph für Offset + Stretch (Speed+Pitch via asetrate/aresample und Tempo via rubberband/atempo) bauen", "status": "planned" },
-        { "id": "M2-4", "title": "SRT/ASS Untertitel-Timecode-Transformer implementieren", "status": "planned" },
-        { "id": "M2-5", "title": "MkvExporter mit Fortschritts-Reporting und Cancellation bauen", "status": "planned" },
-        { "id": "M2-6", "title": "Unit-Tests für Compiler, Seek-Berechnung und Untertitel-Transformation", "status": "planned" }
+        { "id": "M2-1", "title": "MediaPipelineCompiler und PipelineSpec entwerfen", "status": "done" },
+        { "id": "M2-2", "title": "Video-Stream-Copy (-c:v copy) und Copy/Offset-Pfade umsetzen", "status": "done" },
+        { "id": "M2-3", "title": "Audio-Filtergraph für Offset + Stretch (Speed+Pitch via asetrate/aresample und Tempo via rubberband/atempo) bauen", "status": "done" },
+        { "id": "M2-4", "title": "SRT/ASS Untertitel-Timecode-Transformer implementieren", "status": "done" },
+        { "id": "M2-5", "title": "MkvExporter mit Fortschritts-Reporting und Cancellation bauen", "status": "done" },
+        { "id": "M2-6", "title": "Unit-Tests für Compiler, Seek-Berechnung und Untertitel-Transformation", "status": "done" }
       ],
       "acceptanceCriteria": [
         "Endvideo wird als MKV mit exakt den gewählten Spuren, Reihenfolge und Flags gemuxt.",

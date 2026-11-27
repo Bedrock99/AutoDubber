@@ -22,14 +22,14 @@
 
 ## Aktueller Stand (Snapshot)
 
-- **Aktuelle Phase**: **M1 abgeschlossen** (Solution-Setup, Domain-Modell, Sync-Mathematik & FFprobe-Inspektion implementiert und getestet).
-- **Nächster Meilenstein**: **M2 — Single-Pipeline-Compiler & MKV-Export**
+- **Aktuelle Phase**: **M2 abgeschlossen** (Single-Pipeline-Compiler, SRT/ASS-Timecode-Resync & MKV-Export implementiert und getestet).
+- **Nächster Meilenstein**: **M3 — Live-Vorschau über dieselbe Pipeline (`libmpv` + Pipe)**
 - **Verifizierte Umgebung**:
   - `.NET SDK`: `10.0.401`
   - `ffmpeg` & `ffprobe`: `9.0.1` im `PATH` vorhanden (inkl. `librubberband` und `libass`)
   - `libmpv` / `mpv`: noch nicht im `PATH` vorhanden (Integration folgt in M3)
 - **Code-Status**:
-  - `AutoDubber.slnx` mit `AutoDubber.Core`, `AutoDubber.Desktop` (Avalonia `11.3.23`, `CommunityToolkit.Mvvm` `8.4.2`) und `AutoDubber.Core.Tests` (`11/11` Tests bestanden inkl. echter FFprobe-Inspektion auf `files/`).
+  - `AutoDubber.slnx` mit `AutoDubber.Core`, `AutoDubber.Desktop` (Avalonia `11.3.23`, `CommunityToolkit.Mvvm` `8.4.2`) und `AutoDubber.Core.Tests` (`20/20` Tests bestanden inkl. echtem FFmpeg-MKV-Export, Preview-Seek-Validierung und FFprobe-Inspektion).
 
 ---
 

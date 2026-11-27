@@ -1,0 +1,185 @@
+using AutoDubber.Core.Models;
+using AutoDubber.Core.Pipeline;
+using AutoDubber.Core.Sync;
+
+namespace AutoDubber.Core.Tests;
+
+public sealed class MediaPipelineCompilerTests
+{
+    private static MediaSource CreateMockSource(Guid id, string path, bool isPrimary, params MediaTrack[] tracks) =>
+        new(
+            Id: id,
+            FilePath: path,
+            IsPrimary: isPrimary,
+            FormatName: "matroska,webm",
+            Duration: TimeSpan.FromMinutes(45),
+            FileSizeBytes: 1_000_000,
+            BitRate: 5_000_000,
+            Tracks: tracks,
+            Chapters: isPrimary ? [new MediaChapter(1, TimeSpan.Zero, TimeSpan.FromMinutes(1), "Intro")] : []);
+
+    private static MediaTrack VideoTrack(int index = 0) => new(
+        StreamIndex: index, TypeStreamIndex: 0, Type: MediaTrackType.Video, CodecName: "hevc",
+        CodecLongName: null, Profile: null, Language: "eng", Title: null,
+        Width: 3840, Height: 2160, FrameRateRaw: "24000/1001", FrameRate: SyncMath.NtscFilmFps,
+        SampleRate: null, Channels: null, ChannelLayout: null, BitRate: null,
+        Duration: TimeSpan.FromMinutes(45), Disposition: new TrackDisposition(IsDefault: true));
+
+    private static MediaTrack AudioTrack(int index, string lang, int sampleRate = 48000, bool isDefault = false) => new(
+        StreamIndex: index, TypeStreamIndex: 0, Type: MediaTrackType.Audio, CodecName: "eac3",
+        CodecLongName: null, Profile: null, Language: lang, Title: lang.ToUpperInvariant(),
+        Width: null, Height: null, FrameRateRaw: null, FrameRate: null,
+        SampleRate: sampleRate, Channels: 6, ChannelLayout: "5.1(side)", BitRate: 640000,
+        Duration: TimeSpan.FromMinutes(45), Disposition: new TrackDisposition(IsDefault: isDefault));
+
+    private static MediaTrack SubTrack(int index, string codec, string lang, bool isForced = false) => new(
+        StreamIndex: index, TypeStreamIndex: 0, Type: MediaTrackType.Subtitle, CodecName: codec,
+        CodecLongName: null, Profile: null, Language: lang, Title: null,
+        Width: null, Height: null, FrameRateRaw: null, FrameRate: null,
+        SampleRate: null, Channels: null, ChannelLayout: null, BitRate: null,
+        Duration: TimeSpan.FromMinutes(45), Disposition: new TrackDisposition(IsForced: isForced));
+
+    [Fact]
+    public void Compile_PositiveOffsetOnly_UsesLosslessItsoffsetAndClearsUncheckedDefaultFlag()
+    {
+        MediaSource primary = CreateMockSource(Guid.NewGuid(), "main.mkv", true, VideoTrack(0), AudioTrack(1, "eng", isDefault: true));
+        MediaSource additional = CreateMockSource(Guid.NewGuid(), "de.mkv", false, AudioTrack(0, "ger", isDefault: true));
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional, new SyncSettings(OffsetMs: 1250, StretchFactor: 1.0));
+
+        // Ensure German audio is NOT default
+        OutputTrackConfig deAudio = project.OutputTracks.Last();
+        deAudio.IsDefault = false;
+
+        var compiler = new MediaPipelineCompiler();
+        PipelineSpec spec = compiler.Compile(project, new PipelineCompileOptions("C:/tmp/work"));
+
+        Assert.Null(spec.FilterComplex);
+        Assert.Equal(2, spec.Inputs.Count);
+        Assert.Equal(1.25, spec.Inputs[1].InputTimestampOffset?.TotalSeconds ?? 0, precision: 3);
+        Assert.Null(spec.Inputs[1].SeekBeforeInput);
+
+        IReadOnlyList<string> args = spec.BuildFfmpegArguments("out.mkv");
+        Assert.Contains("-c:v:0", args);
+        Assert.Contains("-c:a:0", args);
+        Assert.Contains("-c:a:1", args);
+
+        // Explicitly reset inherited default disposition on audio track 1
+        int dispIdx = args.ToList().IndexOf("-disposition:a:1");
+        Assert.True(dispIdx >= 0);
+        Assert.Equal("0", args[dispIdx + 1]);
+    }
+
+    [Fact]
+    public void Compile_NegativeOffsetOnly_UsesPreInputSeekForLosslessPrefixTrim()
+    {
+        MediaSource primary = CreateMockSource(Guid.NewGuid(), "main.mkv", true, VideoTrack(0));
+        MediaSource additional = CreateMockSource(Guid.NewGuid(), "de.mkv", false, AudioTrack(0, "ger"));
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional, new SyncSettings(OffsetMs: -2500, StretchFactor: 1.0));
+
+        var compiler = new MediaPipelineCompiler();
+        PipelineSpec spec = compiler.Compile(project, new PipelineCompileOptions("C:/tmp/work"));
+
+        Assert.Null(spec.FilterComplex);
+        Assert.Equal(2, spec.Inputs.Count);
+        Assert.Equal(2.5, spec.Inputs[1].SeekBeforeInput?.TotalSeconds ?? 0, precision: 3);
+        Assert.Null(spec.Inputs[1].InputTimestampOffset);
+    }
+
+    [Fact]
+    public void Compile_AudioStretch_SpeedAndPitch_UsesAsetrateAndAresampleWithAdelay()
+    {
+        MediaSource primary = CreateMockSource(Guid.NewGuid(), "main.mkv", true, VideoTrack(0));
+        MediaSource additional = CreateMockSource(Guid.NewGuid(), "de.mkv", false, AudioTrack(1, "ger", sampleRate: 48000));
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional, new SyncSettings(
+            OffsetMs: 400,
+            StretchFactor: SyncMath.Pal25ToNtsc23976Factor,
+            StretchMode: StretchMode.SpeedAndPitch));
+
+        var compiler = new MediaPipelineCompiler();
+        PipelineSpec spec = compiler.Compile(project, new PipelineCompileOptions(
+            WorkingDirectory: "C:/tmp/work",
+            AudioOptions: new AudioExportOptions(Codec: "ac3", BitrateKbps: 640)));
+
+        Assert.NotNull(spec.FilterComplex);
+        Assert.Contains("asetrate=46033.966034,aresample=48000", spec.FilterComplex);
+        Assert.Contains("adelay=delays=400:all=1", spec.FilterComplex);
+
+        IReadOnlyList<string> args = spec.BuildFfmpegArguments("out.mkv");
+        Assert.Contains("ac3", args);
+        Assert.Contains("640k", args);
+    }
+
+    [Fact]
+    public void Compile_AudioStretch_PreservePitch_UsesRubberbandOrChainedAtempoFallback()
+    {
+        MediaSource primary = CreateMockSource(Guid.NewGuid(), "main.mkv", true, VideoTrack(0));
+        MediaSource additional = CreateMockSource(Guid.NewGuid(), "de.mkv", false, AudioTrack(0, "ger"));
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional, new SyncSettings(
+            OffsetMs: 0,
+            StretchFactor: 2.5, // tempo = 0.4 -> requires chained atempo=0.5,atempo=0.8 when no rubberband
+            StretchMode: StretchMode.PreservePitch));
+
+        var compiler = new MediaPipelineCompiler();
+
+        PipelineSpec withRubberband = compiler.Compile(project, new PipelineCompileOptions("C:/tmp/work", HasRubberband: true));
+        Assert.Contains("rubberband=tempo=0.4", withRubberband.FilterComplex);
+
+        PipelineSpec withoutRubberband = compiler.Compile(project, new PipelineCompileOptions("C:/tmp/work", HasRubberband: false));
+        Assert.Contains("atempo=0.5,atempo=0.8", withoutRubberband.FilterComplex);
+    }
+
+    [Fact]
+    public void CompileForPreview_ComputesPerInputSeekAndPipeMatroskaArgs()
+    {
+        MediaSource primary = CreateMockSource(Guid.NewGuid(), "main.mkv", true, VideoTrack(0), AudioTrack(1, "eng"));
+        MediaSource additional = CreateMockSource(
+            Guid.NewGuid(),
+            "de.mkv",
+            false,
+            AudioTrack(0, "ger"),
+            SubTrack(1, "subrip", "ger", isForced: true));
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional, new SyncSettings(OffsetMs: 2000, StretchFactor: 1.05));
+
+        // Disable primary audio to verify only enabled tracks enter the pipeline
+        project.OutputTracks[1].IsEnabled = false;
+
+        var compiler = new MediaPipelineCompiler();
+        PipelineSpec previewSpec = compiler.Compile(project, new PipelineCompileOptions(
+            WorkingDirectory: "C:/tmp/work",
+            PreviewSeekTime: TimeSpan.FromSeconds(107)));
+
+        Assert.True(previewSpec.IsPreview);
+        Assert.Equal(2, previewSpec.OutputStreams.Count(s => s.SourceTrack.Type != MediaTrackType.Video)); // DE audio + DE sub
+
+        // Master sought to 107s
+        Assert.Equal(107.0, previewSpec.Inputs[0].SeekBeforeInput?.TotalSeconds ?? 0, precision: 3);
+
+        // DE audio sought to (107 - 2) / 1.05 = 100.0s
+        Assert.Equal(100.0, previewSpec.Inputs[1].SeekBeforeInput?.TotalSeconds ?? 0, precision: 3);
+
+        // DE text sub gets prepared on master timeline and sought to 107s
+        SubtitlePreparationTask subTask = Assert.Single(previewSpec.SubtitlePreparations);
+        Assert.Equal(1, subTask.SourceStreamIndex);
+        PipelineInput subInput = previewSpec.Inputs.Single(i => i.FilePath == subTask.OutputPath);
+        Assert.Equal(107.0, subInput.SeekBeforeInput?.TotalSeconds ?? 0, precision: 3);
+
+        IReadOnlyList<string> pipeArgs = previewSpec.BuildFfmpegArguments("pipe:1", isMatroskaPipe: true);
+        Assert.DoesNotContain("-y", pipeArgs);
+        Assert.Equal(["-f", "matroska", "pipe:1"], pipeArgs.TakeLast(3).ToArray());
+    }
+}
