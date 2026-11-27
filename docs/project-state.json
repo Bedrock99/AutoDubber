@@ -3,10 +3,10 @@
   "project": {
     "name": "AutoDubber",
     "description": "Cross-platform .NET 10 tool for muxing a high-quality primary video with additional audio/subtitle tracks, featuring offset/stretch sync and a unified FFmpeg pipeline for both live preview and final MKV export.",
-    "lastUpdated": "2026-11-27T16:29:45+01:00",
-    "currentPhase": "milestone_4_completed",
-    "currentMilestoneId": "M4",
-    "nextMilestoneId": "M5"
+    "lastUpdated": "2026-11-27T16:51:20+01:00",
+    "currentPhase": "milestone_5_completed",
+    "currentMilestoneId": "M5",
+    "nextMilestoneId": "M6"
   },
   "decisions": {
     "runtime": ".NET 10 (net10.0)",
@@ -44,8 +44,8 @@
     },
     "lastVerifiedTests": {
       "command": "dotnet test --verbosity normal",
-      "total": 24,
-      "passed": 24,
+      "total": 27,
+      "passed": 27,
       "failed": 0
     }
   },
@@ -140,10 +140,10 @@
     {
       "id": "M5",
       "title": "Erweiterte Sync-Hilfen (A/B Stereo-Compare & Wellenform)",
-      "status": "planned",
+      "status": "done",
       "tasks": [
-        { "id": "M5-1", "title": "Preview-only A/B Stereo-Compare (Links=Hauptaudio, Rechts=Zusatzspur) implementieren", "status": "planned" },
-        { "id": "M5-2", "title": "Wellenform-Extraktion und visuelles Overlay für schnellen Sync-Abgleich umsetzen", "status": "planned" }
+        { "id": "M5-1", "title": "Preview-only A/B Stereo-Compare (Links=Hauptaudio, Rechts=Zusatzspur) implementieren", "status": "done" },
+        { "id": "M5-2", "title": "Wellenform-Extraktion und visuelles Overlay für schnellen Sync-Abgleich umsetzen", "status": "done" }
       ],
       "acceptanceCriteria": [
         "A/B-Compare wirkt sich ausschließlich auf die Vorschau aus, niemals auf den MKV-Export."

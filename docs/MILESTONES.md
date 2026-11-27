@@ -9,7 +9,7 @@ Letzte Aktualisierung: **2026-11-27**
 | **M2** | Single-Pipeline-Compiler & MKV-Export | `done` |
 | **M3** | Live-Vorschau über dieselbe Pipeline (`libmpv` + Pipe) | `done` |
 | **M4** | Avalonia Desktop-UI, Drag & Drop & Sync-Werkzeuge | `done` |
-| **M5** | Erweiterte Sync-Hilfen (A/B Stereo-Compare & Wellenform) | `planned` |
+| **M5** | Erweiterte Sync-Hilfen (A/B Stereo-Compare & Wellenform) | `done` |
 | **M6** | Batch-Workflow, Feinschliff & Cross-Platform-Packaging | `planned` |
 
 ---
@@ -85,14 +85,15 @@ Letzte Aktualisierung: **2026-11-27**
 
 ---
 
-## M5 — Erweiterte Sync-Hilfen (A/B Stereo-Compare & Wellenform) (`planned`)
+## M5 — Erweiterte Sync-Hilfen (A/B Stereo-Compare & Wellenform) (`done`)
 - **Ziel**: Präzises Feintuning auf wenige Millisekunden für schwierige Releases.
-- **Aufgaben**:
-  1. **A/B Stereo-Compare-Modus** (nur für Vorschau): Temporärer Mix (Linker Kanal = Haupt-Audio, Rechter Kanal = ausgewählte Zusatzspur) zur sofortigen akustischen Sync-Kontrolle.
-  2. **Wellenform-Vergleich**: Schnelle FFmpeg-Peak-Extraktion rund um den Playhead zur visuellen Überlagerung von Haupt- und Zusatzspur.
-- **Akzeptanzkriterien**:
-  - Compare-Modus beeinflusst niemals den finalen MKV-Export.
-  - Versatz lässt sich optisch und akustisch schnell auf < 20 ms genau einstellen.
+- **Umgesetzt**:
+  1. **A/B Stereo-Compare-Modus** (strict preview-only via `PreviewCompareOptions` + Export-Guard): `MediaPipelineCompiler` erzeugt eine zusätzliche Stereo-Diagnose-Spur (`join=inputs=2:channel_layout=stereo`, Links = Haupt-Audio, Rechts = synchronisierte Zusatzspur) und wählt sie in der Vorschau automatisch an, ohne den MKV-Export jemals zu verändern.
+  2. **Wellenform-Vergleich**: `AudioWaveformExtractor` extrahiert schnelle 4-kHz-Mono-Fenster (`±5 s` um die aktuelle Position), mappt Samples inklusive Offset & Stretch auf die Master-Timeline und `WaveformCompareView` zeichnet beide Hüllkurven gespiegelt um den roten Playhead (Oben = Haupt-Audio, Unten = Zusatz-Audio).
+  3. Unit- & Integrationstests (`AudioWaveformExtractorTests`, Compare-Tests in `MediaPipelineCompilerTests`) erstellt.
+- **Verifiziert**:
+  - `dotnet build` mit `0` Warnungen und `0` Fehlern.
+  - `dotnet test` mit `27/27` bestandenen Tests.
 
 ---
 

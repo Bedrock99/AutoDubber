@@ -21,6 +21,14 @@ public sealed record AudioExportOptions(
 }
 
 /// <summary>
+/// Preview-only diagnostic mode mixing two audio tracks into stereo (Left = primary/reference, Right = additional/target)
+/// so sync offset can be heard immediately without affecting final MKV export.
+/// </summary>
+public sealed record PreviewCompareOptions(
+    Guid LeftOutputTrackId,
+    Guid RightOutputTrackId);
+
+/// <summary>
 /// Compilation parameters shared between live preview and final MKV export.
 /// </summary>
 public sealed record PipelineCompileOptions(
@@ -28,7 +36,8 @@ public sealed record PipelineCompileOptions(
     TimeSpan? PreviewSeekTime = null,
     bool HasRubberband = false,
     AudioExportOptions? AudioOptions = null,
-    bool CopyChapters = true)
+    bool CopyChapters = true,
+    PreviewCompareOptions? PreviewCompare = null)
 {
     public AudioExportOptions EffectiveAudioOptions => AudioOptions ?? AudioExportOptions.Default;
 }
@@ -191,6 +200,11 @@ public sealed class MediaPipelineCompiler
             throw new InvalidOperationException("At least one output track must be enabled.");
         }
 
+        if (options.PreviewCompare is not null && options.PreviewSeekTime is null)
+        {
+            throw new InvalidOperationException("PreviewCompare is strictly preview-only and cannot be used during MKV export.");
+        }
+
         TimeSpan startTime = options.PreviewSeekTime is { TotalSeconds: > 0 } seek ? seek : TimeSpan.Zero;
         bool isPreview = options.PreviewSeekTime is not null;
 
@@ -328,6 +342,20 @@ public sealed class MediaPipelineCompiler
             }
         }
 
+        if (options.PreviewCompare is { } compare)
+        {
+            AppendCompareAudioStream(
+                project,
+                compare,
+                startTime,
+                options,
+                inputs,
+                inputLookup,
+                filterChains,
+                outputStreams,
+                outputTypeCounters);
+        }
+
         string? filterComplex = filterChains.Count > 0 ? string.Join(';', filterChains) : null;
 
         return new PipelineSpec(
@@ -337,6 +365,130 @@ public sealed class MediaPipelineCompiler
             OutputStreams: outputStreams,
             ChapterInputIndex: chapterInputIndex,
             IsPreview: isPreview);
+    }
+
+    private static void AppendCompareAudioStream(
+        DubProject project,
+        PreviewCompareOptions compare,
+        TimeSpan startTime,
+        PipelineCompileOptions options,
+        List<PipelineInput> inputs,
+        Dictionary<InputKey, int> inputLookup,
+        List<string> filterChains,
+        List<OutputStreamPlan> outputStreams,
+        Dictionary<char, int> outputTypeCounters)
+    {
+        OutputTrackConfig? leftCfg = project.OutputTracks.FirstOrDefault(t => t.Id == compare.LeftOutputTrackId);
+        OutputTrackConfig? rightCfg = project.OutputTracks.FirstOrDefault(t => t.Id == compare.RightOutputTrackId);
+        if (leftCfg is null || rightCfg is null)
+        {
+            return;
+        }
+
+        (MediaSource Source, MediaTrack Track)? leftResolved = project.ResolveTrack(leftCfg);
+        (MediaSource Source, MediaTrack Track)? rightResolved = project.ResolveTrack(rightCfg);
+        if (leftResolved is null || rightResolved is null ||
+            leftResolved.Value.Track.Type != MediaTrackType.Audio ||
+            rightResolved.Value.Track.Type != MediaTrackType.Audio)
+        {
+            return;
+        }
+
+        string leftBranch = BuildCompareChannelBranch(
+            leftResolved.Value.Source,
+            leftResolved.Value.Track,
+            project.GetEffectiveSync(leftCfg),
+            startTime,
+            options,
+            inputs,
+            inputLookup,
+            "[cmp_l]");
+
+        string rightBranch = BuildCompareChannelBranch(
+            rightResolved.Value.Source,
+            rightResolved.Value.Track,
+            project.GetEffectiveSync(rightCfg),
+            startTime,
+            options,
+            inputs,
+            inputLookup,
+            "[cmp_r]");
+
+        int compareAudioIdx = outputTypeCounters.GetValueOrDefault('a');
+        outputTypeCounters['a'] = compareAudioIdx + 1;
+        string outPad = $"[aout_cmp_{compareAudioIdx}]";
+
+        filterChains.Add(leftBranch);
+        filterChains.Add(rightBranch);
+        filterChains.Add($"[cmp_l][cmp_r]join=inputs=2:channel_layout=stereo{outPad}");
+
+        var compareConfig = new OutputTrackConfig
+        {
+            SourceId = rightResolved.Value.Source.Id,
+            SourceStreamIndex = rightResolved.Value.Track.StreamIndex,
+            IsEnabled = true,
+            Order = int.MaxValue,
+            OutputLanguage = "mul",
+            OutputTitle = "A/B Compare (L=Haupt / R=Zusatz)",
+            IsDefault = false,
+            IsForced = false
+        };
+
+        outputStreams.Add(new OutputStreamPlan(
+            Config: compareConfig,
+            SourceTrack: rightResolved.Value.Track,
+            MapSelector: outPad,
+            StreamTypeChar: 'a',
+            TypeOutputIndex: compareAudioIdx,
+            CodecArgs: BuildAudioEncodeArgs(compareAudioIdx, options.EffectiveAudioOptions),
+            MetadataArgs: BuildMetadataArgs(compareConfig, 'a', compareAudioIdx)));
+    }
+
+    private static string BuildCompareChannelBranch(
+        MediaSource source,
+        MediaTrack track,
+        SyncSettings sync,
+        TimeSpan startTime,
+        PipelineCompileOptions options,
+        List<PipelineInput> inputs,
+        Dictionary<InputKey, int> inputLookup,
+        string outputPad)
+    {
+        (TimeSpan? inputSeek, double remainingDelayMs) = ComputeInputTiming(startTime, sync);
+        int inputIdx = GetOrAddInput(inputs, inputLookup, source.FilePath, inputSeek, null, null);
+
+        var filters = new List<string>();
+        if (sync.HasStretch)
+        {
+            double tempo = 1.0 / sync.StretchFactor;
+            if (sync.StretchMode == StretchMode.SpeedAndPitch)
+            {
+                int sr = track.SampleRate is > 0 ? track.SampleRate.Value : 48000;
+                double adjustedRate = sr / sync.StretchFactor;
+                filters.Add(string.Create(CultureInfo.InvariantCulture, $"asetrate={adjustedRate:0.######}"));
+                filters.Add(string.Create(CultureInfo.InvariantCulture, $"aresample={sr}"));
+            }
+            else if (options.EffectiveAudioOptions.UseRubberbandWhenAvailable && options.HasRubberband)
+            {
+                filters.Add(string.Create(CultureInfo.InvariantCulture, $"rubberband=tempo={tempo:0.########}:pitchq=quality"));
+            }
+            else
+            {
+                filters.AddRange(BuildAtempoStages(tempo));
+            }
+        }
+
+        if (remainingDelayMs > 0.5)
+        {
+            long delayRounded = (long)Math.Round(remainingDelayMs, MidpointRounding.AwayFromZero);
+            if (delayRounded > 0)
+            {
+                filters.Add(string.Create(CultureInfo.InvariantCulture, $"adelay=delays={delayRounded}:all=1"));
+            }
+        }
+
+        filters.Add("aformat=sample_rates=48000:channel_layouts=mono");
+        return $"[{inputIdx}:{track.StreamIndex}]{string.Join(',', filters)}{outputPad}";
     }
 
     internal static (TimeSpan? InputSeek, double RemainingDelayMs) ComputeInputTiming(TimeSpan startTime, SyncSettings sync)

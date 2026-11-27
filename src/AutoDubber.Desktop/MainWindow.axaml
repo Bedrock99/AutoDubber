@@ -212,7 +212,7 @@
       <GridSplitter Grid.Column="1" Background="Transparent" ResizeDirection="Columns" />
 
       <!-- Right Column: Live Preview & MKV Export -->
-      <Grid Grid.Column="2" RowDefinitions="*,Auto,Auto" RowSpacing="10">
+      <Grid Grid.Column="2" RowDefinitions="*,Auto,Auto,Auto" RowSpacing="10">
         <!-- Video Viewport -->
         <Border Grid.Row="0" Background="#000000" CornerRadius="6" ClipToBounds="True">
           <Grid>
@@ -241,26 +241,50 @@
               <TextBlock Grid.Column="2" Text="{Binding TotalTimeText}" VerticalAlignment="Center" FontFamily="Consolas,Monospace" />
             </Grid>
 
-            <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="6">
+            <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="6">
               <Button Grid.Column="0" Content="{Binding PlayPauseText}" MinWidth="68" Command="{Binding TogglePlayPauseCommand}" />
               <Button Grid.Column="1" Content="-1 Fr" Command="{Binding FrameStepBackCommand}" />
               <Button Grid.Column="2" Content="+1 Fr" Command="{Binding FrameStepForwardCommand}" />
               <Button Grid.Column="3" Content="↻ Neu laden" Command="{Binding ReloadPreviewNowCommand}" />
-              <TextBlock Grid.Column="5" Text="Lautstärke:" VerticalAlignment="Center" FontSize="12" Opacity="0.8" />
-              <Slider Grid.Column="6" Width="100" Minimum="0" Maximum="120" Value="{Binding VolumePercent}" VerticalAlignment="Center" />
+              <ToggleButton Grid.Column="4"
+                            Content="A/B Compare (L=Haupt / R=Zusatz)"
+                            IsChecked="{Binding IsCompareModeEnabled}"
+                            ToolTip.Tip="Nur Vorschau: Linker Kanal = Haupt-Audio, Rechter Kanal = ausgewählte Zusatzspur" />
+              <TextBlock Grid.Column="6" Text="Lautstärke:" VerticalAlignment="Center" FontSize="12" Opacity="0.8" />
+              <Slider Grid.Column="7" Width="100" Minimum="0" Maximum="120" Value="{Binding VolumePercent}" VerticalAlignment="Center" />
             </Grid>
 
-            <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto,*" ColumnSpacing="8">
+            <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto,*,Auto" ColumnSpacing="8">
               <TextBlock Grid.Column="0" Text="Vorschau-Audio:" VerticalAlignment="Center" FontSize="12" />
               <ComboBox Grid.Column="1" ItemsSource="{Binding PreviewAudioTracks}" SelectedItem="{Binding SelectedPreviewAudio}" HorizontalAlignment="Stretch" />
               <TextBlock Grid.Column="2" Text="Untertitel:" VerticalAlignment="Center" FontSize="12" />
               <ComboBox Grid.Column="3" ItemsSource="{Binding PreviewSubtitleTracks}" SelectedItem="{Binding SelectedPreviewSubtitle}" HorizontalAlignment="Stretch" />
+              <CheckBox Grid.Column="4" Content="Wellenform" IsChecked="{Binding ShowWaveform}" FontSize="12" />
             </Grid>
           </Grid>
         </Border>
 
+        <!-- Waveform Comparison Panel (M5) -->
+        <Border Grid.Row="2"
+                IsVisible="{Binding ShowWaveform}"
+                Padding="8"
+                CornerRadius="6"
+                Background="#18191E"
+                BorderThickness="1"
+                BorderBrush="#33FFFFFF">
+          <StackPanel Spacing="4">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Grid.Column="0" Text="{Binding WaveformStatusText}" FontSize="11" Opacity="0.8" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Content="Wellenform aktualisieren" Padding="8,2" FontSize="11" Command="{Binding RefreshWaveformManualCommand}" />
+            </Grid>
+            <views:WaveformCompareView Height="68"
+                                       PrimaryPeaks="{Binding PrimaryWaveformPeaks}"
+                                       SecondaryPeaks="{Binding SecondaryWaveformPeaks}" />
+          </StackPanel>
+        </Border>
+
         <!-- MKV Export Panel -->
-        <Border Grid.Row="2" Padding="10" CornerRadius="6" Background="#18191E" BorderThickness="1" BorderBrush="#33FFFFFF">
+        <Border Grid.Row="3" Padding="10" CornerRadius="6" Background="#18191E" BorderThickness="1" BorderBrush="#33FFFFFF">
           <StackPanel Spacing="8">
             <TextBlock Text="ENDVIDEO EXPORT (MKV · Video Copy)" FontSize="11" FontWeight="Bold" Opacity="0.8" />
 

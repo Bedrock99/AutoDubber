@@ -54,6 +54,7 @@ public sealed class PreviewStreamSession : IAsyncDisposable
         TimeSpan seekTime,
         string? ffmpegPathOverride = null,
         AudioExportOptions? previewAudioOptions = null,
+        PreviewCompareOptions? previewCompare = null,
         MediaPipelineCompiler? compiler = null,
         Action<string>? onLogLine = null,
         CancellationToken cancellationToken = default)
@@ -77,7 +78,8 @@ public sealed class PreviewStreamSession : IAsyncDisposable
             PreviewSeekTime: normalizedSeek,
             HasRubberband: env.HasRubberband,
             AudioOptions: previewAudioOptions ?? AudioExportOptions.Default,
-            CopyChapters: false));
+            CopyChapters: false,
+            PreviewCompare: previewCompare));
 
         IReadOnlyList<string> args = spec.BuildFfmpegArguments("pipe:1", isMatroskaPipe: true, includeProgressPipe: false);
 

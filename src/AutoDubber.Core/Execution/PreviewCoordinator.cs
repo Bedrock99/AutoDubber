@@ -35,12 +35,13 @@ public sealed class PreviewCoordinator : IAsyncDisposable
         DubProject project,
         TimeSpan masterSeekTime,
         AudioExportOptions? previewAudioOptions = null,
+        PreviewCompareOptions? previewCompare = null,
         Action<string>? onLogLine = null,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         CancelPendingDebounce();
-        return await StartOrSeekCoreAsync(project, masterSeekTime, previewAudioOptions, onLogLine, cancellationToken)
+        return await StartOrSeekCoreAsync(project, masterSeekTime, previewAudioOptions, previewCompare, onLogLine, cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -48,6 +49,7 @@ public sealed class PreviewCoordinator : IAsyncDisposable
         DubProject project,
         TimeSpan masterSeekTime,
         AudioExportOptions? previewAudioOptions,
+        PreviewCompareOptions? previewCompare,
         Action<string>? onLogLine,
         CancellationToken cancellationToken)
     {
@@ -65,6 +67,7 @@ public sealed class PreviewCoordinator : IAsyncDisposable
                 masterSeekTime,
                 _ffmpegPathOverride,
                 previewAudioOptions,
+                previewCompare,
                 _compiler,
                 onLogLine,
                 cancellationToken).ConfigureAwait(false);
@@ -87,6 +90,7 @@ public sealed class PreviewCoordinator : IAsyncDisposable
         TimeSpan masterSeekTime,
         TimeSpan? debounceDelay = null,
         AudioExportOptions? previewAudioOptions = null,
+        PreviewCompareOptions? previewCompare = null,
         Action<string>? onLogLine = null)
     {
         if (_disposed)
@@ -105,7 +109,7 @@ public sealed class PreviewCoordinator : IAsyncDisposable
             {
                 await Task.Delay(delay, cts.Token).ConfigureAwait(false);
                 Interlocked.CompareExchange(ref _pendingDebounceCts, null, cts);
-                await StartOrSeekCoreAsync(project, masterSeekTime, previewAudioOptions, onLogLine, cts.Token)
+                await StartOrSeekCoreAsync(project, masterSeekTime, previewAudioOptions, previewCompare, onLogLine, cts.Token)
                     .ConfigureAwait(false);
             }
             catch (OperationCanceledException)

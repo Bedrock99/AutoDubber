@@ -92,16 +92,16 @@ AutoDubber.slnx
 │   ├── AutoDubber.Core/              # Plattformunabhängige Medien- & Pipeline-Logik
 │   │   ├── Models/MediaModels.cs     # DubProject, MediaSource, MediaTrack, OutputTrackConfig, SyncSettings
 │   │   ├── Tools/ToolLocator.cs      # Auflösung & Fähigkeitsprüfung von ffmpeg/ffprobe aus PATH
-│   │   ├── Sync/SyncMath.cs          # Offset/Stretch-Mapping, Seek-Umrechnung, FPS-Presets, 2-Punkt-Kalibrierung
+│   │   ├── Sync/                      # SyncMath.cs + AudioWaveformExtractor.cs (Peak-Extraktion für visuelles Sync-Overlay)
 │   │   ├── Inspection/FFprobeInspector.cs # Stream-, FPS-, Kapitel-, Disposition- & Tag-Analyse
 │   │   ├── Serialization/ProjectSerializer.cs # Projekt-Speichern/Laden (.autodubber.json)
 │   │   ├── Subtitles/SubtitleTimeTransformer.cs # SRT & ASS/SSA Timecode-Transformation
-│   │   ├── Pipeline/MediaPipelineCompiler.cs    # Single Source of Truth (PipelineSpec für Preview & Export)
+│   │   ├── Pipeline/MediaPipelineCompiler.cs    # Single Source of Truth (PipelineSpec für Preview & Export + Preview-only A/B Compare)
 │   │   └── Execution/                           # MkvExporter, SubtitlePreparationService, PreviewStreamSession, PreviewCoordinator
 │   └── AutoDubber.Desktop/           # Avalonia UI 11.3.23 (.NET 10, Win/macOS/Linux)
 │       ├── Player/                   # LibMpvLibrary (Cross-Platform Loader), LibMpvPlayer
 │       ├── ViewModels/               # MainWindowViewModel, AdditionalSourceViewModel, OutputTrackViewModel
-│       └── Views/                    # MainWindow (Drag & Drop, Spur-Tabelle, Sync, Export) + MpvVideoView
+│       └── Views/                    # MainWindow, MpvVideoView (NativeControlHost), WaveformCompareView
 └── tests/
-    └── AutoDubber.Core.Tests/        # xUnit-Tests (FFprobeInspector, SyncMath, Subtitles, PipelineCompiler, MkvExporter, PreviewStreamSession, ProjectSerializer)
+    └── AutoDubber.Core.Tests/        # xUnit-Tests (FFprobeInspector, SyncMath, AudioWaveformExtractor, Subtitles, PipelineCompiler, MkvExporter, PreviewStreamSession, ProjectSerializer)
 ```

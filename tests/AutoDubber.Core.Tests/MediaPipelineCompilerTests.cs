@@ -182,4 +182,35 @@ public sealed class MediaPipelineCompilerTests
         Assert.DoesNotContain("-y", pipeArgs);
         Assert.Equal(["-f", "matroska", "pipe:1"], pipeArgs.TakeLast(3).ToArray());
     }
+
+    [Fact]
+    public void Compile_PreviewCompare_ThrowsDuringExportAndBuildsStereoJoinOnlyInPreview()
+    {
+        MediaSource primary = CreateMockSource(Guid.NewGuid(), "main.mkv", true, VideoTrack(0), AudioTrack(1, "eng", isDefault: true));
+        MediaSource additional = CreateMockSource(Guid.NewGuid(), "de.mkv", false, AudioTrack(0, "ger"));
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional, new SyncSettings(OffsetMs: 300, StretchFactor: 1.04));
+
+        OutputTrackConfig enAudio = project.OutputTracks.Single(t => t.SourceId == primary.Id && t.SourceStreamIndex == 1);
+        OutputTrackConfig deAudio = project.OutputTracks.Single(t => t.SourceId == additional.Id && t.SourceStreamIndex == 0);
+
+        var compiler = new MediaPipelineCompiler();
+        var compare = new PreviewCompareOptions(enAudio.Id, deAudio.Id);
+
+        // Guard: must NEVER be allowed when PreviewSeekTime is null (export path)
+        Assert.Throws<InvalidOperationException>(() =>
+            compiler.Compile(project, new PipelineCompileOptions("C:/tmp/work", PreviewSeekTime: null, PreviewCompare: compare)));
+
+        PipelineSpec previewCompareSpec = compiler.Compile(project, new PipelineCompileOptions(
+            WorkingDirectory: "C:/tmp/work",
+            PreviewSeekTime: TimeSpan.FromSeconds(10),
+            PreviewCompare: compare));
+
+        Assert.NotNull(previewCompareSpec.FilterComplex);
+        Assert.Contains("join=inputs=2:channel_layout=stereo", previewCompareSpec.FilterComplex);
+        Assert.Contains("aformat=sample_rates=48000:channel_layouts=mono", previewCompareSpec.FilterComplex);
+        Assert.Contains(previewCompareSpec.OutputStreams, s => s.Config.OutputTitle == "A/B Compare (L=Haupt / R=Zusatz)");
+    }
 }

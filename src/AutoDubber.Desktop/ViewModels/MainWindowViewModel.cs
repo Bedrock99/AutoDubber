@@ -23,6 +23,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private DubProject _project = new();
     private LibMpvPlayer? _player;
     private CancellationTokenSource? _exportCts;
+    private CancellationTokenSource? _waveformCts;
     private TimeSpan _currentMasterPosition = TimeSpan.Zero;
     private TimeSpan _previewBaseSeek = TimeSpan.Zero;
     private bool _suppressPlayerTrackSync;
@@ -119,9 +120,48 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [ObservableProperty]
     private bool _showFfmpegLog;
 
+    [ObservableProperty]
+    private bool _isCompareModeEnabled;
+
+    [ObservableProperty]
+    private bool _showWaveform = true;
+
+    [ObservableProperty]
+    private float[]? _primaryWaveformPeaks;
+
+    [ObservableProperty]
+    private float[]? _secondaryWaveformPeaks;
+
+    [ObservableProperty]
+    private string _waveformStatusText = "Wellenform: Haupt (Blau) vs. Zusatz (Orange)";
+
+    partial void OnIsCompareModeEnabledChanged(bool value)
+    {
+        RequestDebouncedPreviewReload(immediate: true);
+    }
+
+    partial void OnShowWaveformChanged(bool value)
+    {
+        if (value)
+        {
+            _ = RefreshWaveformAsync();
+        }
+    }
+
     partial void OnSelectedAdditionalSourceChanged(AdditionalSourceViewModel? value)
     {
         HasSelectedAdditionalSource = value is not null;
+        if (value is null) return;
+
+        if (ShowWaveform)
+        {
+            _ = RefreshWaveformAsync();
+        }
+
+        if (IsCompareModeEnabled)
+        {
+            RequestDebouncedPreviewReload();
+        }
     }
 
     partial void OnVolumePercentChanged(double value)
@@ -370,6 +410,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private void ReloadPreviewNow() => RequestDebouncedPreviewReload(immediate: true);
 
     [RelayCommand]
+    private Task RefreshWaveformManualAsync() => RefreshWaveformAsync();
+
+    [RelayCommand]
     private void TogglePlayPause() => _player?.TogglePause();
 
     [RelayCommand]
@@ -586,7 +629,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
     }
 
-    private void OnAdditionalSyncChanged(AdditionalSourceViewModel _) => RequestDebouncedPreviewReload();
+    private void OnAdditionalSyncChanged(AdditionalSourceViewModel sourceVm)
+    {
+        RequestDebouncedPreviewReload();
+        if (ShowWaveform)
+        {
+            _ = RefreshWaveformAsync();
+        }
+    }
 
     private void RequestDebouncedPreviewReload(bool immediate = false)
     {
@@ -595,12 +645,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             return;
         }
 
-        StatusText = "Aktualisiere Vorschau…";
+        StatusText = IsCompareModeEnabled
+            ? "Aktualisiere A/B-Compare-Vorschau…"
+            : "Aktualisiere Vorschau…";
         _previewCoordinator.RequestDebouncedReload(
             _project,
             _currentMasterPosition,
             immediate ? TimeSpan.Zero : TimeSpan.FromMilliseconds(250),
-            new AudioExportOptions(SelectedAudioCodec, SelectedAudioBitrateKbps));
+            new AudioExportOptions(SelectedAudioCodec, SelectedAudioBitrateKbps),
+            ResolveCompareOptions());
     }
 
     private async Task StartPreviewAtAsync(TimeSpan masterPosition)
@@ -614,7 +667,113 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         await _previewCoordinator.StartOrSeekAsync(
             _project,
             masterPosition,
-            new AudioExportOptions(SelectedAudioCodec, SelectedAudioBitrateKbps));
+            new AudioExportOptions(SelectedAudioCodec, SelectedAudioBitrateKbps),
+            ResolveCompareOptions());
+
+        if (ShowWaveform)
+        {
+            _ = RefreshWaveformAsync(masterPosition);
+        }
+    }
+
+    private PreviewCompareOptions? ResolveCompareOptions()
+    {
+        if (!IsCompareModeEnabled || _project.PrimarySource is null)
+        {
+            return null;
+        }
+
+        OutputTrackConfig? left = _project.OutputTracks
+            .OrderBy(t => t.Order)
+            .FirstOrDefault(t =>
+                t.SourceId == _project.PrimarySource.Id &&
+                _project.ResolveTrack(t)?.Track.Type == MediaTrackType.Audio &&
+                t.IsEnabled)
+            ?? _project.OutputTracks
+                .OrderBy(t => t.Order)
+                .FirstOrDefault(t =>
+                    t.SourceId == _project.PrimarySource.Id &&
+                    _project.ResolveTrack(t)?.Track.Type == MediaTrackType.Audio);
+
+        Guid? targetAdditionalId = SelectedAdditionalSource?.Id ?? _project.AdditionalSources.FirstOrDefault()?.Source.Id;
+        if (left is null || targetAdditionalId is null)
+        {
+            return null;
+        }
+
+        OutputTrackConfig? right = _project.OutputTracks
+            .OrderBy(t => t.Order)
+            .FirstOrDefault(t =>
+                t.SourceId == targetAdditionalId &&
+                _project.ResolveTrack(t)?.Track.Type == MediaTrackType.Audio &&
+                t.IsEnabled)
+            ?? _project.OutputTracks
+                .OrderBy(t => t.Order)
+                .FirstOrDefault(t =>
+                    t.SourceId == targetAdditionalId &&
+                    _project.ResolveTrack(t)?.Track.Type == MediaTrackType.Audio);
+
+        return right is null ? null : new PreviewCompareOptions(left.Id, right.Id);
+    }
+
+    public async Task RefreshWaveformAsync(TimeSpan? centerOverride = null)
+    {
+        if (!ShowWaveform || _project.PrimarySource is null)
+        {
+            return;
+        }
+
+        MediaTrack? primaryAudio = _project.PrimarySource.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Audio);
+        AdditionalMediaSource? additional = SelectedAdditionalSource?.Model ?? _project.AdditionalSources.FirstOrDefault();
+        MediaTrack? additionalAudio = additional?.Source.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Audio);
+
+        if (primaryAudio is null && additionalAudio is null)
+        {
+            return;
+        }
+
+        CancellationTokenSource? prev = Interlocked.Exchange(ref _waveformCts, new CancellationTokenSource());
+        prev?.Cancel();
+        prev?.Dispose();
+        CancellationToken ct = _waveformCts!.Token;
+
+        TimeSpan center = centerOverride ?? _currentMasterPosition;
+        var halfWindow = TimeSpan.FromSeconds(5);
+
+        try
+        {
+            var extractor = new AudioWaveformExtractor();
+            Task<WaveformEnvelope?> primaryTask = primaryAudio is not null
+                ? extractor.ExtractWindowAsync(_project.PrimarySource, primaryAudio, SyncSettings.Identity, center, halfWindow, 260, ct)
+                    .ContinueWith<WaveformEnvelope?>(t => t.Result, ct, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default)
+                : Task.FromResult<WaveformEnvelope?>(null);
+
+            Task<WaveformEnvelope?> secondaryTask = additional is not null && additionalAudio is not null
+                ? extractor.ExtractWindowAsync(additional.Source, additionalAudio, additional.Sync, center, halfWindow, 260, ct)
+                    .ContinueWith<WaveformEnvelope?>(t => t.Result, ct, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default)
+                : Task.FromResult<WaveformEnvelope?>(null);
+
+            WaveformEnvelope?[] results = await Task.WhenAll(primaryTask, secondaryTask).ConfigureAwait(false);
+            if (ct.IsCancellationRequested)
+            {
+                return;
+            }
+
+            _dispatchToUi(() =>
+            {
+                PrimaryWaveformPeaks = results[0]?.Peaks;
+                SecondaryWaveformPeaks = results[1]?.Peaks;
+                WaveformStatusText = $"Wellenform (±5s um {FormatTime(center)}) · Oben: Haupt (Blau) · Unten: Zusatz (Orange)";
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer position/sync change.
+        }
+        catch (Exception ex)
+        {
+            _dispatchToUi(() => WaveformStatusText = $"Wellenform-Fehler: {ex.Message}");
+        }
     }
 
     private void OnPreviewSessionStarted(PreviewStreamSession session)
@@ -675,8 +834,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 }
             }
 
-            SelectedPreviewAudio = PreviewAudioTracks.FirstOrDefault(x => x.OneBasedIndex == prevAudio)
-                ?? (PreviewAudioTracks.Count > 1 ? PreviewAudioTracks[1] : PreviewAudioTracks[0]);
+            if (IsCompareModeEnabled)
+            {
+                SelectedPreviewAudio = PreviewAudioTracks.LastOrDefault() ?? PreviewAudioTracks[0];
+            }
+            else
+            {
+                SelectedPreviewAudio = PreviewAudioTracks.FirstOrDefault(x => x.OneBasedIndex == prevAudio)
+                    ?? (PreviewAudioTracks.Count > 1 ? PreviewAudioTracks[1] : PreviewAudioTracks[0]);
+            }
 
             SelectedPreviewSubtitle = PreviewSubtitleTracks.FirstOrDefault(x => x.OneBasedIndex == prevSub)
                 ?? PreviewSubtitleTracks[0];
@@ -742,6 +908,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         if (_disposed) return;
         _disposed = true;
         _exportCts?.Cancel();
+        _waveformCts?.Cancel();
+        _waveformCts?.Dispose();
         await _previewCoordinator.DisposeAsync().ConfigureAwait(false);
     }
 }
