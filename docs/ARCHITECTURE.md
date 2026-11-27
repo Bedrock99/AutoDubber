@@ -102,13 +102,14 @@ AutoDubber.slnx
 │   │   ├── Sync/                      # SyncMath, FfmpegPcmReader, AudioWaveformExtractor, FastFft, AutoSyncAnalyzer, AiModelManager, LanguageCodeMapper, MdxVocalSeparator, WhisperJumpAnalyzer
 │   │   ├── Inspection/FFprobeInspector.cs # Stream-, FPS-, Kapitel-, Disposition- & Tag-Analyse
 │   │   ├── Serialization/ProjectSerializer.cs # Projekt-Speichern/Laden (.autodubber.json)
+│   │   ├── Batch/                     # EpisodeMatcher (Serien-/Zwei-Ordner-Matching & Vorlagen-Regeln), BatchQueueRunner, BatchModels
 │   │   ├── Subtitles/SubtitleTimeTransformer.cs # SRT & ASS/SSA Timecode-Transformation
 │   │   ├── Pipeline/MediaPipelineCompiler.cs    # Single Source of Truth (PipelineSpec für Preview & Export + Preview-only A/B Compare)
 │   │   └── Execution/                           # MkvExporter, SubtitlePreparationService, PreviewStreamSession, PreviewCoordinator
 │   └── AutoDubber.Desktop/           # Avalonia UI 11.3.23 (.NET 10, Win/macOS/Linux)
 │       ├── Player/                   # LibMpvLibrary (Cross-Platform Loader), LibMpvPlayer
-│       ├── ViewModels/               # MainWindowViewModel, AdditionalSourceViewModel, OutputTrackViewModel
-│       └── Views/                    # MainWindow, MpvVideoView (NativeControlHost), WaveformCompareView
+│       ├── ViewModels/               # MainWindowViewModel, AdditionalSourceViewModel, OutputTrackViewModel, BatchQueueViewModel
+│       └── Views/                    # MainWindow (Einzel-Editor & Batch & Queue), MpvVideoView (NativeControlHost), WaveformCompareView
 └── tests/
-    └── AutoDubber.Core.Tests/        # xUnit-Tests (FFprobeInspector, SyncMath, AudioWaveformExtractor, AutoSyncAnalyzer, Subtitles, PipelineCompiler, MkvExporter, PreviewStreamSession, ProjectSerializer)
+    └── AutoDubber.Core.Tests/        # xUnit-Tests (FFprobeInspector, SyncMath, AudioWaveformExtractor, AutoSyncAnalyzer, BatchWorkflowTests, Subtitles, PipelineCompiler, MkvExporter, PreviewStreamSession, ProjectSerializer)
 ```

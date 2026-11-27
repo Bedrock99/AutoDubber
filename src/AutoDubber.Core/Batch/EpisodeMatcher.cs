@@ -1,0 +1,396 @@
+using System.Text.RegularExpressions;
+using AutoDubber.Core.Inspection;
+using AutoDubber.Core.Models;
+
+namespace AutoDubber.Core.Batch;
+
+/// <summary>
+/// Discovers episode pairs across subfolder-per-episode or flat season directories,
+/// and applies track-selection rules from a template <see cref="DubProject"/>.
+/// </summary>
+public static partial class EpisodeMatcher
+{
+    private static readonly HashSet<string> MediaExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".webm"
+    };
+
+    private static readonly string[] GermanHintTokens =
+    [
+        "german", "deutsch", "ger", "deu", ".de.", "_de_", "dub"
+    ];
+
+    /// <summary>
+    /// Scans a season root directory supporting both per-episode subfolders (e.g. s01e01/, s08e01/)
+    /// and flat directories containing matched SxxExx primary/additional video files.
+    /// </summary>
+    public static async Task<IReadOnlyList<BatchQueueItem>> ScanSeasonDirectoryAsync(
+        string seasonDirectory,
+        string? outputDirectoryOverride = null,
+        FFprobeInspector? inspector = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(seasonDirectory) || !Directory.Exists(seasonDirectory))
+        {
+            throw new DirectoryNotFoundException($"Ordner nicht gefunden: {seasonDirectory}");
+        }
+
+        inspector ??= new FFprobeInspector();
+        var items = new List<BatchQueueItem>();
+
+        List<string> subDirs = Directory.EnumerateDirectories(seasonDirectory)
+            .OrderBy(d => d, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (string dir in subDirs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            BatchQueueItem? item = await TryCreateItemFromEpisodeDirectoryAsync(
+                dir, outputDirectoryOverride, inspector, cancellationToken).ConfigureAwait(false);
+            if (item is not null)
+            {
+                items.Add(item);
+            }
+        }
+
+        if (items.Count > 0)
+        {
+            return items;
+        }
+
+        // Fallback: flat folder with multiple SxxExx pairs
+        return await ScanFlatDirectoryAsync(seasonDirectory, outputDirectoryOverride, inspector, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Pairs primary episode files from <paramref name="primaryDirectory"/> with matching additional dub files
+    /// from <paramref name="additionalDirectory"/> using extracted episode keys (e.g. S01E01).
+    /// </summary>
+    public static async Task<IReadOnlyList<BatchQueueItem>> PairTwoDirectoriesAsync(
+        string primaryDirectory,
+        string additionalDirectory,
+        string? outputDirectoryOverride = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Directory.Exists(primaryDirectory))
+            throw new DirectoryNotFoundException($"Hauptordner nicht gefunden: {primaryDirectory}");
+        if (!Directory.Exists(additionalDirectory))
+            throw new DirectoryNotFoundException($"Zusatzordner nicht gefunden: {additionalDirectory}");
+
+        List<string> primFiles = EnumerateMediaFiles(primaryDirectory);
+        List<string> addFiles = EnumerateMediaFiles(additionalDirectory);
+
+        var addByKey = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (string f in addFiles)
+        {
+            string? key = ExtractEpisodeKey(Path.GetFileNameWithoutExtension(f));
+            if (key is null) continue;
+            if (!addByKey.TryGetValue(key, out List<string>? list))
+            {
+                list = [];
+                addByKey[key] = list;
+            }
+            list.Add(f);
+        }
+
+        var items = new List<BatchQueueItem>();
+        foreach (string prim in primFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string nameNoExt = Path.GetFileNameWithoutExtension(prim);
+            string? key = ExtractEpisodeKey(nameNoExt);
+            List<string> matchedAdds = key is not null && addByKey.TryGetValue(key, out List<string>? hits)
+                ? hits
+                : [];
+
+            items.Add(new BatchQueueItem
+            {
+                DisplayName = key ?? nameNoExt,
+                PrimaryFilePath = prim,
+                AdditionalFilePaths = matchedAdds,
+                OutputMkvPath = BuildDefaultOutputPath(prim, outputDirectoryOverride),
+                IsSelected = matchedAdds.Count > 0
+            });
+        }
+
+        return await Task.FromResult(items).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Extracts reusable track rules from an already configured <see cref="DubProject"/>.
+    /// </summary>
+    public static IReadOnlyList<BatchTrackRule> ExtractTrackRules(DubProject templateProject)
+    {
+        ArgumentNullException.ThrowIfNull(templateProject);
+        var rules = new List<BatchTrackRule>();
+        var occurrenceCounter = new Dictionary<(bool FromPrimary, MediaTrackType Type), int>();
+
+        foreach (OutputTrackConfig cfg in templateProject.OutputTracks.OrderBy(t => t.Order))
+        {
+            (MediaSource Source, MediaTrack Track)? resolved = templateProject.ResolveTrack(cfg);
+            if (resolved is null) continue;
+
+            bool fromPrimary = resolved.Value.Source.IsPrimary;
+            MediaTrackType type = resolved.Value.Track.Type;
+            var key = (fromPrimary, type);
+            int occ = occurrenceCounter.GetValueOrDefault(key);
+            occurrenceCounter[key] = occ + 1;
+
+            rules.Add(new BatchTrackRule(
+                FromPrimary: fromPrimary,
+                TrackType: type,
+                TypeOccurrenceIndex: occ,
+                IsEnabled: cfg.IsEnabled,
+                OutputLanguage: cfg.OutputLanguage,
+                OutputTitle: cfg.OutputTitle,
+                IsDefault: cfg.IsDefault,
+                IsForced: cfg.IsForced));
+        }
+
+        return rules;
+    }
+
+    /// <summary>
+    /// Applies <paramref name="rules"/> to a freshly populated <paramref name="targetProject"/>,
+    /// matching by role (primary/additional), stream type, and occurrence order.
+    /// </summary>
+    public static void ApplyTrackRules(DubProject targetProject, IReadOnlyList<BatchTrackRule> rules)
+    {
+        if (rules.Count == 0 || targetProject.OutputTracks.Count == 0)
+        {
+            return;
+        }
+
+        // Index each target track by (FromPrimary, MediaTrackType, TypeOccurrenceIndex)
+        var occ = new Dictionary<(bool FromPrimary, MediaTrackType Type), int>();
+        var indexedTracks = new List<(OutputTrackConfig Config, bool FromPrimary, MediaTrackType Type, int OccIndex)>();
+
+        foreach (OutputTrackConfig cfg in targetProject.OutputTracks.OrderBy(t => t.Order))
+        {
+            (MediaSource Source, MediaTrack Track)? resolved = targetProject.ResolveTrack(cfg);
+            if (resolved is null) continue;
+
+            bool fromPrimary = resolved.Value.Source.IsPrimary;
+            MediaTrackType type = resolved.Value.Track.Type;
+            var key = (fromPrimary, type);
+            int idx = occ.GetValueOrDefault(key);
+            occ[key] = idx + 1;
+
+            indexedTracks.Add((cfg, fromPrimary, type, idx));
+        }
+
+        var usedIds = new HashSet<Guid>();
+        var reordered = new List<OutputTrackConfig>();
+
+        foreach (BatchTrackRule rule in rules)
+        {
+            (OutputTrackConfig Config, bool FromPrimary, MediaTrackType Type, int OccIndex) match = indexedTracks.FirstOrDefault(t =>
+                !usedIds.Contains(t.Config.Id) &&
+                t.FromPrimary == rule.FromPrimary &&
+                t.Type == rule.TrackType &&
+                t.OccIndex == rule.TypeOccurrenceIndex);
+
+            if (match.Config is null) continue;
+
+            usedIds.Add(match.Config.Id);
+            match.Config.IsEnabled = rule.IsEnabled;
+            match.Config.IsDefault = rule.IsDefault;
+            match.Config.IsForced = rule.IsForced;
+            if (!string.IsNullOrWhiteSpace(rule.OutputLanguage))
+            {
+                match.Config.OutputLanguage = rule.OutputLanguage;
+            }
+            if (!string.IsNullOrWhiteSpace(rule.OutputTitle))
+            {
+                match.Config.OutputTitle = rule.OutputTitle;
+            }
+
+            reordered.Add(match.Config);
+        }
+
+        // Preserve any extra streams present in this episode cleanly at the end
+        foreach (var remaining in indexedTracks.Where(t => !usedIds.Contains(t.Config.Id)))
+        {
+            reordered.Add(remaining.Config);
+        }
+
+        targetProject.OutputTracks.Clear();
+        targetProject.OutputTracks.AddRange(reordered);
+        targetProject.NormalizeTrackOrder();
+    }
+
+    public static string? ExtractEpisodeKey(string fileNameOrFolder)
+    {
+        Match m = EpisodeRegex().Match(fileNameOrFolder);
+        if (m.Success)
+        {
+            int season = int.Parse(m.Groups["s"].Value);
+            int ep = int.Parse(m.Groups["e"].Value);
+            return $"S{season:00}E{ep:00}";
+        }
+
+        Match xMatch = AltEpisodeRegex().Match(fileNameOrFolder);
+        if (xMatch.Success)
+        {
+            int season = int.Parse(xMatch.Groups["s"].Value);
+            int ep = int.Parse(xMatch.Groups["e"].Value);
+            return $"S{season:00}E{ep:00}";
+        }
+
+        Match leadMatch = LeadingNumRegex().Match(fileNameOrFolder);
+        if (leadMatch.Success)
+        {
+            int ep = int.Parse(leadMatch.Groups["e"].Value);
+            return $"E{ep:00}";
+        }
+
+        return null;
+    }
+
+    internal static async Task<string> SelectPrimaryFileAsync(
+        IReadOnlyList<string> candidates,
+        FFprobeInspector inspector,
+        CancellationToken ct)
+    {
+        if (candidates.Count == 1)
+        {
+            return candidates[0];
+        }
+
+        var scored = new List<(string Path, long Score)>(candidates.Count);
+        foreach (string path in candidates)
+        {
+            long score = 0;
+            try
+            {
+                MediaSource src = await inspector.InspectAsync(path, isPrimary: false, ct).ConfigureAwait(false);
+                MediaTrack? vid = src.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Video);
+                long pixels = (long)(vid?.Width ?? 0) * (vid?.Height ?? 0);
+                score += pixels * 100;
+            }
+            catch
+            {
+                // Fall back to filename + file size heuristics if ffprobe fails on one file
+            }
+
+            string lowerName = Path.GetFileName(path).ToLowerInvariant();
+            if (lowerName.Contains("2160p")) score += 8_000_000;
+            else if (lowerName.Contains("1080p")) score += 2_000_000;
+            if (GermanHintTokens.Any(tok => lowerName.Contains(tok))) score -= 500_000;
+            if (path.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase)) score += 100_000;
+            if (path.EndsWith(".avi", StringComparison.OrdinalIgnoreCase)) score -= 200_000;
+            score += Math.Clamp(new FileInfo(path).Length / (1024 * 1024), 0, 50_000);
+
+            scored.Add((path, score));
+        }
+
+        return scored.OrderByDescending(s => s.Score).First().Path;
+    }
+
+    private static async Task<BatchQueueItem?> TryCreateItemFromEpisodeDirectoryAsync(
+        string episodeDir,
+        string? outputDirectoryOverride,
+        FFprobeInspector inspector,
+        CancellationToken ct)
+    {
+        List<string> mediaFiles = EnumerateMediaFiles(episodeDir)
+            .Where(f => !f.EndsWith(".dubbed.mkv", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (mediaFiles.Count == 0)
+        {
+            return null;
+        }
+
+        string primary = await SelectPrimaryFileAsync(mediaFiles, inspector, ct).ConfigureAwait(false);
+        List<string> additional = mediaFiles
+            .Where(f => !string.Equals(f, primary, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        string? existingProject = Directory.EnumerateFiles(episodeDir, "*.autodubber.json")
+            .FirstOrDefault();
+
+        string dirName = Path.GetFileName(episodeDir);
+        string epDisplay = ExtractEpisodeKey(dirName)
+            ?? ExtractEpisodeKey(Path.GetFileNameWithoutExtension(primary))
+            ?? dirName;
+
+        return new BatchQueueItem
+        {
+            DisplayName = epDisplay,
+            PrimaryFilePath = primary,
+            AdditionalFilePaths = additional,
+            ExistingProjectPath = existingProject,
+            OutputMkvPath = BuildDefaultOutputPath(primary, outputDirectoryOverride),
+            IsSelected = additional.Count > 0 || existingProject is not null,
+            StatusDetail = existingProject is not null ? "Projekt (.autodubber.json) vorhanden" : "Bereit"
+        };
+    }
+
+    private static async Task<IReadOnlyList<BatchQueueItem>> ScanFlatDirectoryAsync(
+        string directory,
+        string? outputDirectoryOverride,
+        FFprobeInspector inspector,
+        CancellationToken ct)
+    {
+        List<string> mediaFiles = EnumerateMediaFiles(directory)
+            .Where(f => !f.EndsWith(".dubbed.mkv", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (string f in mediaFiles)
+        {
+            string key = ExtractEpisodeKey(Path.GetFileNameWithoutExtension(f)) ?? Path.GetFileNameWithoutExtension(f);
+            if (!grouped.TryGetValue(key, out List<string>? list))
+            {
+                list = [];
+                grouped[key] = list;
+            }
+            list.Add(f);
+        }
+
+        var items = new List<BatchQueueItem>();
+        foreach ((string epKey, List<string> group) in grouped.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            string primary = await SelectPrimaryFileAsync(group, inspector, ct).ConfigureAwait(false);
+            List<string> additional = group.Where(f => !string.Equals(f, primary, StringComparison.OrdinalIgnoreCase)).ToList();
+
+            items.Add(new BatchQueueItem
+            {
+                DisplayName = epKey,
+                PrimaryFilePath = primary,
+                AdditionalFilePaths = additional,
+                OutputMkvPath = BuildDefaultOutputPath(primary, outputDirectoryOverride),
+                IsSelected = additional.Count > 0,
+                StatusDetail = additional.Count > 0 ? "Bereit" : "Keine Zusatzdatei"
+            });
+        }
+
+        return items;
+    }
+
+    public static string BuildDefaultOutputPath(string primaryPath, string? outputDirectoryOverride)
+    {
+        string targetDir = !string.IsNullOrWhiteSpace(outputDirectoryOverride)
+            ? outputDirectoryOverride
+            : (Path.GetDirectoryName(primaryPath) ?? string.Empty);
+        string baseName = Path.GetFileNameWithoutExtension(primaryPath);
+        return Path.Combine(targetDir, $"{baseName}.dubbed.mkv");
+    }
+
+    private static List<string> EnumerateMediaFiles(string directory) =>
+        Directory.EnumerateFiles(directory)
+            .Where(f => MediaExtensions.Contains(Path.GetExtension(f)))
+            .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    [GeneratedRegex(@"S(?<s>\d{1,2})\s*E(?<e>\d{1,3})", RegexOptions.IgnoreCase)]
+    private static partial Regex EpisodeRegex();
+
+    [GeneratedRegex(@"(?<s>\d{1,2})x(?<e>\d{1,3})", RegexOptions.IgnoreCase)]
+    private static partial Regex AltEpisodeRegex();
+
+    [GeneratedRegex(@"^(?<e>\d{1,3})[\s._-]+")]
+    private static partial Regex LeadingNumRegex();
+}

@@ -3,10 +3,10 @@
   "project": {
     "name": "AutoDubber",
     "description": "Cross-platform .NET 10 tool for muxing a high-quality primary video with additional audio/subtitle tracks, featuring offset/stretch sync and a unified FFmpeg pipeline for both live preview and final MKV export.",
-    "lastUpdated": "2026-11-27T20:25:00+01:00",
-    "currentPhase": "milestone_6_completed",
-    "currentMilestoneId": "M6",
-    "nextMilestoneId": "M7"
+    "lastUpdated": "2026-11-27T21:25:00+01:00",
+    "currentPhase": "milestone_7_completed",
+    "currentMilestoneId": "M7",
+    "nextMilestoneId": null
   },
   "decisions": {
     "runtime": ".NET 10 (net10.0)",
@@ -44,8 +44,8 @@
     },
     "lastVerifiedTests": {
       "command": "dotnet test --verbosity normal",
-      "total": 43,
-      "passed": 43,
+      "total": 46,
+      "passed": 46,
       "failed": 0
     }
   },
@@ -169,13 +169,16 @@
     {
       "id": "M7",
       "title": "Batch-Workflow & Export-Queue",
-      "status": "planned",
+      "status": "done",
       "tasks": [
-        { "id": "M7-1", "title": "Serien-/Ordner-Assistent und Export-Queue umsetzen", "status": "planned" },
-        { "id": "M7-2", "title": "Übernahme von Spur-Regeln, FPS-Presets oder Auto-Sync auf mehrere Episoden integrieren", "status": "planned" }
+        { "id": "M7-1", "title": "EpisodeMatcher & BatchModels für Serien-Unterordner, flache Ordner, Zwei-Ordner-Paarung und Vorlagen-Spurregeln umsetzen", "status": "done" },
+        { "id": "M7-2", "title": "Sequentiellen BatchQueueRunner (optional Auto-Sync, Preview-Vorbereitung, MKV-Export, .autodubber.json & Fortschritt/Logs) implementieren", "status": "done" },
+        { "id": "M7-3", "title": "Desktop-Tab 'Batch & Queue' mit Ordner-Assistenten, '+ Zur Queue' und 'In Editor laden'-Roundtrip in Avalonia UI integrieren", "status": "done" },
+        { "id": "M7-4", "title": "Unit- & Integrationstests (BatchWorkflowTests) sowie Real-Scan-Prüfung gegen Serienordner durchführen", "status": "done" }
       ],
       "acceptanceCriteria": [
-        "Mehrere Episoden eines Ordners lassen sich effizient über eine Export-Queue abarbeiten."
+        "Mehrere Episoden eines Serienordners lassen sich automatisch paaren, optional per Vorlage vorkonfigurieren und sequentiell mit Auto-Sync & MKV-Export abarbeiten.",
+        "dotnet build AutoDubber.slnx (0 Warnungen/0 Fehler) und dotnet test AutoDubber.slnx (46/46 bestanden)."
       ]
     }
   ]

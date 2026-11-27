@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
 using Avalonia.Threading;
+using AutoDubber.Core.Batch;
 using AutoDubber.Core.Execution;
 using AutoDubber.Core.Inspection;
 using AutoDubber.Core.Models;
@@ -45,6 +46,29 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         {
             _waveformScrollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
             _waveformScrollTimer.Tick += (_, _) => OnWaveformScrollTick();
+        }
+
+        Batch = new BatchQueueViewModel(
+            _dispatchToUi,
+            BuildBatchTemplate,
+            OpenBatchItemInEditorAsync,
+            badge => _dispatchToUi(() => BatchTabHeader = badge));
+    }
+
+    public BatchQueueViewModel Batch { get; }
+
+    [ObservableProperty]
+    private int _selectedWorkspaceTabIndex;
+
+    [ObservableProperty]
+    private string _batchTabHeader = "Batch & Queue";
+
+    partial void OnSelectedWorkspaceTabIndexChanged(int value)
+    {
+        if (value != 0)
+        {
+            IsPlaying = false;
+            _player?.Pause();
         }
     }
 
@@ -742,6 +766,116 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [RelayCommand]
     private void CancelExport() => _exportCts?.Cancel();
 
+    [RelayCommand]
+    private void AddCurrentToBatch()
+    {
+        if (_project.PrimarySource is null)
+        {
+            StatusText = "Bitte zuerst mindestens eine Hauptdatei laden.";
+            return;
+        }
+
+        foreach (AdditionalSourceViewModel add in AdditionalSources)
+        {
+            add.EnsureModelSynced();
+        }
+
+        Batch.AddPreparedProject(_project, OutputMkvPath, CurrentProjectPath);
+        StatusText = "Aktuelles Projekt zur Batch-Queue hinzugefügt.";
+    }
+
+    private BatchProjectTemplate BuildBatchTemplate()
+    {
+        foreach (AdditionalSourceViewModel add in AdditionalSources)
+        {
+            add.EnsureModelSynced();
+        }
+
+        StretchMode stretchMode = SelectedAdditionalSource?.PreservePitch == true
+            ? StretchMode.PreservePitch
+            : StretchMode.SpeedAndPitch;
+
+        SyncSettings defaultSync = SelectedAdditionalSource?.Model.Sync
+            ?? new SyncSettings(FillGapsWithPrimaryAudio: true);
+        if (Batch.RunAutoSyncPerEpisode)
+        {
+            // Keep gap-fill preference while letting AutoSyncAnalyzer determine Offset/Stretch/CutPoints
+            defaultSync = new SyncSettings(
+                OffsetMs: 0,
+                StretchFactor: 1.0,
+                StretchMode: stretchMode,
+                FillGapsWithPrimaryAudio: SelectedAdditionalSource?.FillGapsWithPrimaryAudio ?? true);
+        }
+
+        IReadOnlyList<BatchTrackRule> rules = Batch.UseEditorTemplate && _project.PrimarySource is not null
+            ? EpisodeMatcher.ExtractTrackRules(_project)
+            : [];
+
+        return new BatchProjectTemplate(
+            AudioOptions: new AudioExportOptions(SelectedAudioCodec, SelectedAudioBitrateKbps),
+            CopyChapters: CopyChapters,
+            DefaultSync: defaultSync,
+            RunAutoSyncPerEpisode: Batch.RunAutoSyncPerEpisode,
+            AutoSyncOptions: new AutoSyncOptions(
+                Precision: SelectedFftMode.Precision,
+                VocalSuppression: SelectedVocalFilter.Mode,
+                SeparateFullTrackWithAi: SeparateFullTrackWithAi,
+                UseWhisperStage1: UseWhisperStage1,
+                WhisperModel: SelectedWhisperModel.Size,
+                StretchMode: stretchMode),
+            PreferExistingEpisodeProject: Batch.PreferExistingEpisodeProjects,
+            SaveEpisodeProjectFile: Batch.SaveEpisodeProjects,
+            TrackRules: rules);
+    }
+
+    private async Task OpenBatchItemInEditorAsync(BatchQueueItem item)
+    {
+        try
+        {
+            DubProject project;
+            AudioExportOptions audioOpts = new(SelectedAudioCodec, SelectedAudioBitrateKbps);
+            bool copyChapters = CopyChapters;
+            string? projectPath = item.ExistingProjectPath;
+
+            if (item.PreparedProject is not null)
+            {
+                project = item.PreparedProject;
+            }
+            else if (!string.IsNullOrWhiteSpace(item.ExistingProjectPath) && File.Exists(item.ExistingProjectPath) && Batch.PreferExistingEpisodeProjects)
+            {
+                (project, audioOpts, copyChapters, _) = await ProjectSerializer.LoadFromFileAsync(item.ExistingProjectPath);
+            }
+            else
+            {
+                StatusText = $"Lade {item.DisplayName} in den Einzel-Editor…";
+                var inspector = new FFprobeInspector();
+                MediaSource primary = await inspector.InspectAsync(item.PrimaryFilePath, isPrimary: true);
+                project = new DubProject();
+                project.SetPrimarySource(primary, autoSelectAllTracks: true);
+
+                BatchProjectTemplate template = BuildBatchTemplate();
+                foreach (string addPath in item.AdditionalFilePaths)
+                {
+                    if (!File.Exists(addPath)) continue;
+                    MediaSource addSrc = await inspector.InspectAsync(addPath, isPrimary: false);
+                    project.AddAdditionalSource(addSrc, template.DefaultSync);
+                }
+
+                if (template.TrackRules.Count > 0)
+                {
+                    EpisodeMatcher.ApplyTrackRules(project, template.TrackRules);
+                }
+            }
+
+            await ApplyLoadedProjectToEditorAsync(project, audioOpts, copyChapters, item.OutputMkvPath, projectPath, item.DisplayName);
+            SelectedWorkspaceTabIndex = 0;
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Fehler beim Öffnen in Einzel-Editor: {ex.Message}";
+        }
+    }
+
     public async Task SaveProjectAsync(string filePath)
     {
         foreach (AdditionalSourceViewModel add in AdditionalSources)
@@ -762,51 +896,62 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             (DubProject loaded, AudioExportOptions audioOpts, bool copyChapters, string? lastOut) =
                 await ProjectSerializer.LoadFromFileAsync(filePath);
 
-            _project = loaded;
-            CurrentProjectPath = Path.GetFullPath(filePath);
-            _primaryWaveformCache = null;
-            _secondaryWaveformCache = null;
-            SelectedAudioCodec = AvailableAudioCodecs.Contains(audioOpts.Codec) ? audioOpts.Codec : "aac";
-            SelectedAudioBitrateKbps = audioOpts.BitrateKbps;
-            CopyChapters = copyChapters;
-            OutputMkvPath = lastOut ?? string.Empty;
-
-            if (_project.PrimarySource is not null)
-            {
-                ApplyPrimaryMetadataToUi(_project.PrimarySource);
-            }
-            else
-            {
-                HasPrimarySource = false;
-                PrimaryFileName = "Hauptdatei hierher ziehen oder auswählen…";
-                PrimarySummary = string.Empty;
-            }
-
-            AdditionalSources.Clear();
-            for (int i = 0; i < _project.AdditionalSources.Count; i++)
-            {
-                var vm = new AdditionalSourceViewModel(
-                    _project.AdditionalSources[i],
-                    i + 1,
-                    OnAdditionalSyncChanged);
-                vm.UpdateMasterDuration(_project.PrimarySource?.Duration);
-                AdditionalSources.Add(vm);
-            }
-            SelectedAdditionalSource = AdditionalSources.FirstOrDefault();
-
-            RebuildTrackViewModels();
-            if (_project.PrimarySource is not null && _project.OutputTracks.Any(t => t.IsEnabled))
-            {
-                await StartPreviewAtAsync(TimeSpan.Zero);
-            }
-            else
-            {
-                StatusText = $"Projekt geladen: {Path.GetFileName(filePath)}";
-            }
+            await ApplyLoadedProjectToEditorAsync(loaded, audioOpts, copyChapters, lastOut, Path.GetFullPath(filePath), Path.GetFileName(filePath));
         }
         catch (Exception ex)
         {
             StatusText = $"Fehler beim Projektladen: {ex.Message}";
+        }
+    }
+
+    private async Task ApplyLoadedProjectToEditorAsync(
+        DubProject loaded,
+        AudioExportOptions audioOpts,
+        bool copyChapters,
+        string? lastOut,
+        string? projectPath,
+        string displayLabel)
+    {
+        _project = loaded;
+        CurrentProjectPath = projectPath;
+        _primaryWaveformCache = null;
+        _secondaryWaveformCache = null;
+        SelectedAudioCodec = AvailableAudioCodecs.Contains(audioOpts.Codec) ? audioOpts.Codec : "aac";
+        SelectedAudioBitrateKbps = audioOpts.BitrateKbps;
+        CopyChapters = copyChapters;
+        OutputMkvPath = lastOut ?? string.Empty;
+
+        if (_project.PrimarySource is not null)
+        {
+            ApplyPrimaryMetadataToUi(_project.PrimarySource);
+        }
+        else
+        {
+            HasPrimarySource = false;
+            PrimaryFileName = "Hauptdatei hierher ziehen oder auswählen…";
+            PrimarySummary = string.Empty;
+        }
+
+        AdditionalSources.Clear();
+        for (int i = 0; i < _project.AdditionalSources.Count; i++)
+        {
+            var vm = new AdditionalSourceViewModel(
+                _project.AdditionalSources[i],
+                i + 1,
+                OnAdditionalSyncChanged);
+            vm.UpdateMasterDuration(_project.PrimarySource?.Duration);
+            AdditionalSources.Add(vm);
+        }
+        SelectedAdditionalSource = AdditionalSources.FirstOrDefault();
+
+        RebuildTrackViewModels();
+        if (_project.PrimarySource is not null && _project.OutputTracks.Any(t => t.IsEnabled))
+        {
+            await StartPreviewAtAsync(TimeSpan.Zero);
+        }
+        else
+        {
+            StatusText = $"Geladen: {displayLabel}";
         }
     }
 

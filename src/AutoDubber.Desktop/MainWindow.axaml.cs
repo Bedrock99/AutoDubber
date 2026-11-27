@@ -191,6 +191,58 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void OnScanSeasonFolderClick(object? sender, RoutedEventArgs e)
+    {
+        IReadOnlyList<IStorageFolder> folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Serien- oder Staffel-Ordner zum Scannen wählen",
+            AllowMultiple = false
+        });
+
+        string? path = folders.FirstOrDefault()?.TryGetLocalPath();
+        if (path is not null)
+        {
+            await _viewModel.Batch.ScanSeasonDirectoryAsync(path);
+        }
+    }
+
+    private async void OnPairTwoFoldersClick(object? sender, RoutedEventArgs e)
+    {
+        IReadOnlyList<IStorageFolder> primFolders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "1/2: Hauptdateien-Ordner wählen",
+            AllowMultiple = false
+        });
+        string? primPath = primFolders.FirstOrDefault()?.TryGetLocalPath();
+        if (primPath is null) return;
+
+        IReadOnlyList<IStorageFolder> addFolders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "2/2: Zusatzdateien-Ordner (Dub/Untertitel) wählen",
+            AllowMultiple = false
+        });
+        string? addPath = addFolders.FirstOrDefault()?.TryGetLocalPath();
+        if (addPath is not null)
+        {
+            await _viewModel.Batch.PairTwoDirectoriesAsync(primPath, addPath);
+        }
+    }
+
+    private async void OnBrowseBatchOutputFolderClick(object? sender, RoutedEventArgs e)
+    {
+        IReadOnlyList<IStorageFolder> folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Ziel-Ausgabeordner für Batch-MKVs wählen",
+            AllowMultiple = false
+        });
+
+        string? path = folders.FirstOrDefault()?.TryGetLocalPath();
+        if (path is not null)
+        {
+            _viewModel.Batch.OutputDirectory = path;
+        }
+    }
+
     private static string[] ExtractFilePaths(DragEventArgs e)
     {
         IStorageItem?[]? items = e.DataTransfer.TryGetFiles();

@@ -125,10 +125,21 @@ Letzte Aktualisierung: **2026-11-27**
 
 ---
 
-## M7 — Batch-Workflow & Export-Queue (`planned`)
+## M7 — Batch-Workflow & Export-Queue (`done`)
 - **Ziel**: Komfort für ganze Serien-Ordner (wie `Racing Docs` oder `Sample.Series`) nach Abschluss des Einzel-Workflows.
-- **Aufgaben**:
-  1. Serien-/Ordner-Assistent bzw. Export-Queue (z. B. Übernahme von Spur-Regeln, Metadaten und FPS-Presets oder Auto-Sync auf mehrere Episoden eines Ordners).
-  2. Sequentielle Queue-Abarbeitung mit Gesamtfortschritt und Einzel-Logs.
-- **Akzeptanzkriterien**:
-  - Serien-Episoden lassen sich zügig nacheinander über eine Queue abarbeiten.
+- **Umgesetzt**:
+  1. **Episode-Matching & Vorlagen-Transfer (`EpisodeMatcher`, `BatchModels`)**:
+     - `ScanSeasonDirectoryAsync` erkennt sowohl Episoden-Unterordner (z. B. `s08e01/..`, `s01e01/..`, inkl. bestehender `*.autodubber.json`) als auch flache Serien-Ordner nach `SxxExx`, `SxEE` und führender Episodennummer, wählt über Auflösung/Format-Heuristik automatisch die beste Video-Hauptdatei und ordnet alle weiteren Dateien als Zusatzquellen zu.
+     - `PairTwoDirectoriesAsync` paart zwei getrennte Ordner (Haupt- vs. Zusatzdateien) per normalisiertem Episoden-Schlüssel.
+     - `ExtractTrackRules` / `ApplyTrackRules` übernehmen Spur-Auswahl, Reihenfolge, Zielsprache, Titel, `Default`/`Forced`-Flags sowie Standard-Sync-Werte (`StretchFactor`, `PreservePitch`, `FillGapsWithPrimaryAudio`) vom aktuellen Projekt im Einzel-Editor auf jede Batch-Episode.
+  2. **Sequentielle Queue-Engine (`BatchQueueRunner`)**:
+     - Arbeitet ausgewählte Episoden nacheinander ab, wendet optional `.autodubber.json` oder `ApplyTrackRules` an, startet das konfigurierte 3-stufige Auto-Sync (`Stage 1–3` inkl. `FillGapsWithPrimaryAudio`) und speichert das vorbereitete `DubProject` samt Sync-Zusammenfassung direkt am Queue-Eintrag (inkl. reinem *Nur Auto-Sync (Vorbereiten)*-Modus ohne MKV-Export zur schnellen Prüfung vorab).
+     - Führt bei aktiviertem Export den `MkvExporter` mit den gemeinsamen Codec-/Bitrate-Einstellungen aus, schreibt `.autodubber.json` auf Wunsch mit und sammelt pro Episode Status, Fortschritt (`0–100 %`) sowie Einzel- & Gesamt-Log mit sauberem `CancellationToken`-Abbruch.
+  3. **Desktop-UI (`MainWindow`, `BatchQueueViewModel`, `MainWindowViewModel`)**:
+     - Umschaltbarer Top-Tab **`Einzel-Editor`** / **`Batch & Queue`** (pausiert laufende Live-Vorschau beim Tab-Wechsel), Ordner-Picker für Serien-Ordner, 2-Ordner-Paarung & Zielordner, Vorlagen-Toggle, Auto-Sync- und Export-Schalter sowie Buttons **`Nur Auto-Sync`**, **`Queue starten (Sync + Export)`**, **`+ Zur Queue`** aus dem Einzel-Editor und **`In Editor laden`** (inkl. Live-Wellenform/Vorschau für Stichproben oder Nachbearbeitung).
+  4. **Tests & Praxistest**:
+     - `BatchWorkflowTests` (`ExtractEpisodeKey_ParsesStandardAltAndLeadingNumbers`, `PairTwoDirectoriesAndApplyTrackRules_MatchesEpisodesAndMapsMetadata`, `BatchQueueRunner_ScansEpisodeSubfoldersAndExportsTwoEpisodesSequentially`) in `AutoDubber.Core.Tests`.
+     - Real-Scan-Prüfung mit `EpisodeMatcher.ScanSeasonDirectoryAsync` gegen `files/Sample.Series` (`39` Episoden `S01E01`–`S03E12` inkl. `s01e01/project.autodubber.json`) und `files/Racing Docs` (`8` Episoden `S08E01`–`S08E08`, jeweils `2160p HEVC-GRP` als Hauptdatei + `1080p GERMAN` als Zusatzdatei).
+- **Verifiziert**:
+  - `dotnet build AutoDubber.slnx` mit `0` Warnungen und `0` Fehlern.
+  - `dotnet test AutoDubber.slnx` mit `46/46` bestandenen Tests.

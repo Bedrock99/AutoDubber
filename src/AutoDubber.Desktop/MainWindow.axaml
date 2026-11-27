@@ -22,8 +22,10 @@
       </Grid>
     </Border>
 
-    <!-- Main 2-Column Workspace -->
-    <Grid Grid.Row="1" ColumnDefinitions="1.05*,6,1.25*">
+    <!-- Main 2-Tab Workspace: Einzel-Editor + Batch & Queue -->
+    <TabControl Grid.Row="1" SelectedIndex="{Binding SelectedWorkspaceTabIndex}" Padding="0,8,0,0">
+      <TabItem Header="Einzel-Editor">
+        <Grid ColumnDefinitions="1.05*,6,1.25*">
       <!-- Left Column: Sources, Output Tracks, Sync Controls -->
       <Grid Grid.Column="0" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="10">
         <!-- Primary Source Drop Zone -->
@@ -427,16 +429,20 @@
               <Button Grid.Column="2" Content="Durchsuchen…" Click="OnBrowseOutputClick" />
             </Grid>
 
-            <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="8">
+            <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
               <TextBlock Grid.Column="0" Text="Stretch-Audio:" VerticalAlignment="Center" FontSize="12" />
               <ComboBox Grid.Column="1" ItemsSource="{Binding AvailableAudioCodecs}" SelectedItem="{Binding SelectedAudioCodec}" Width="90" />
               <ComboBox Grid.Column="2" ItemsSource="{Binding AvailableAudioBitrates}" SelectedItem="{Binding SelectedAudioBitrateKbps}" Width="82" />
               <CheckBox Grid.Column="3" Content="Kapitel" IsChecked="{Binding CopyChapters}" />
               <Button Grid.Column="5"
+                      Content="+ Zur Queue"
+                      ToolTip.Tip="Fügt diese Episode mit allen Sync- und Spur-Einstellungen zur Batch-Queue hinzu"
+                      Command="{Binding AddCurrentToBatchCommand}" />
+              <Button Grid.Column="6"
                       Content="Abbrechen"
                       IsVisible="{Binding IsExporting}"
                       Command="{Binding CancelExportCommand}" />
-              <Button Grid.Column="6"
+              <Button Grid.Column="7"
                       Content="Endvideo bauen"
                       FontWeight="SemiBold"
                       IsEnabled="{Binding !IsExporting}"
@@ -460,6 +466,158 @@
           </StackPanel>
         </Border>
       </Grid>
-    </Grid>
+        </Grid>
+      </TabItem>
+
+      <TabItem Header="{Binding BatchTabHeader}">
+        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="10">
+          <!-- Batch Setup & Rules -->
+          <Border Grid.Row="0" Padding="12" CornerRadius="6" Background="#18191E" BorderThickness="1" BorderBrush="#33FFFFFF">
+            <StackPanel Spacing="8">
+              <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="8">
+                <Button Grid.Column="0"
+                        Content="Serien-Ordner scannen…"
+                        FontWeight="SemiBold"
+                        IsEnabled="{Binding !Batch.IsRunning}"
+                        Click="OnScanSeasonFolderClick" />
+                <Button Grid.Column="1"
+                        Content="2 Ordner paaren (Haupt + Zusatz)…"
+                        IsEnabled="{Binding !Batch.IsRunning}"
+                        Click="OnPairTwoFoldersClick" />
+                <TextBlock Grid.Column="2"
+                           Text="{Binding Batch.SeasonDirectory}"
+                           VerticalAlignment="Center"
+                           FontSize="12"
+                           Opacity="0.75"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBox Grid.Column="3"
+                         Text="{Binding Batch.OutputDirectory}"
+                         Width="280"
+                         Watermark="Ziel-Ordner (leer = neben Hauptdatei)…"
+                         FontSize="12" />
+                <Button Grid.Column="4"
+                        Content="Ziel wählen…"
+                        IsEnabled="{Binding !Batch.IsRunning}"
+                        Click="OnBrowseBatchOutputFolderClick" />
+              </Grid>
+
+              <WrapPanel Orientation="Horizontal">
+                <CheckBox Content="Spur- &amp; Audio-Vorlage aus Einzel-Editor übernehmen"
+                          IsChecked="{Binding Batch.UseEditorTemplate}"
+                          Margin="0,0,18,0"
+                          FontSize="12" />
+                <CheckBox Content="Vorhandene .autodubber.json je Episode laden"
+                          IsChecked="{Binding Batch.PreferExistingEpisodeProjects}"
+                          Margin="0,0,18,0"
+                          FontSize="12" />
+                <CheckBox Content="Auto-Sync pro Episode ausführen (Stufen 1–3 aus Einzel-Editor)"
+                          IsChecked="{Binding Batch.RunAutoSyncPerEpisode}"
+                          Margin="0,0,18,0"
+                          FontSize="12" />
+                <CheckBox Content="Projektdatei (.autodubber.json) speichern"
+                          IsChecked="{Binding Batch.SaveEpisodeProjects}"
+                          FontSize="12" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
+          <!-- Episode Queue List -->
+          <Border Grid.Row="1" Padding="10" CornerRadius="6" Background="#18191E" BorderThickness="1" BorderBrush="#33FFFFFF">
+            <Grid RowDefinitions="Auto,*" RowSpacing="6">
+              <Grid Grid.Row="0" ColumnDefinitions="36,110,*,175,180,260,110,32" ColumnSpacing="8" Margin="6,0">
+                <TextBlock Grid.Column="0" Text="Ein" FontSize="11" Opacity="0.65" HorizontalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="Episode" FontSize="11" Opacity="0.65" />
+                <TextBlock Grid.Column="2" Text="Hauptdatei / Zusatzdatei(en)" FontSize="11" Opacity="0.65" />
+                <TextBlock Grid.Column="3" Text="Sync" FontSize="11" Opacity="0.65" />
+                <TextBlock Grid.Column="4" Text="Status" FontSize="11" Opacity="0.65" />
+                <TextBlock Grid.Column="5" Text="Ziel-MKV" FontSize="11" Opacity="0.65" />
+                <TextBlock Grid.Column="6" Text="Aktion" FontSize="11" Opacity="0.65" HorizontalAlignment="Center" />
+              </Grid>
+
+              <ScrollViewer Grid.Row="1">
+                <ItemsControl ItemsSource="{Binding Batch.Items}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:BatchQueueItemViewModel">
+                      <Border Padding="6,5" Margin="0,2" CornerRadius="4" Background="#12141A" BorderThickness="1" BorderBrush="#1AFFFFFF">
+                        <Grid ColumnDefinitions="36,110,*,175,180,260,110,32" ColumnSpacing="8">
+                          <CheckBox Grid.Column="0" IsChecked="{Binding IsSelected}" HorizontalAlignment="Center" />
+                          <TextBlock Grid.Column="1" Text="{Binding DisplayName}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                          <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding PrimaryFileName}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding AdditionalFilesSummary}" FontSize="11" Opacity="0.65" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                          <TextBlock Grid.Column="3" Text="{Binding SyncSummary}" FontSize="11" Foreground="#8ED0FF" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                          <StackPanel Grid.Column="4" VerticalAlignment="Center" Spacing="2">
+                            <TextBlock Text="{Binding StatusDetail}" FontSize="11" TextTrimming="CharacterEllipsis" />
+                            <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPercent}" Height="4" />
+                          </StackPanel>
+                          <TextBox Grid.Column="5" Text="{Binding OutputMkvPath}" FontSize="11" Padding="5,3" />
+                          <Button Grid.Column="6"
+                                  Content="In Editor laden"
+                                  FontSize="11"
+                                  Padding="6,3"
+                                  HorizontalAlignment="Stretch"
+                                  HorizontalContentAlignment="Center"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Batch.OpenInEditorCommand}"
+                                  CommandParameter="{Binding}" />
+                          <Button Grid.Column="7"
+                                  Content="✕"
+                                  FontSize="11"
+                                  Padding="6,3"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Batch.RemoveItemCommand}"
+                                  CommandParameter="{Binding}" />
+                        </Grid>
+                      </Border>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </ScrollViewer>
+            </Grid>
+          </Border>
+
+          <!-- Batch Actions, Progress & Log -->
+          <Border Grid.Row="2" Padding="10" CornerRadius="6" Background="#18191E" BorderThickness="1" BorderBrush="#33FFFFFF">
+            <StackPanel Spacing="8">
+              <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
+                <Button Grid.Column="0" Content="Alle an" Padding="8,4" FontSize="12" Command="{Binding Batch.SelectAllCommand}">
+                  <Button.CommandParameter><x:Boolean>True</x:Boolean></Button.CommandParameter>
+                </Button>
+                <Button Grid.Column="1" Content="Fertige entfernen" Padding="8,4" FontSize="12" Command="{Binding Batch.ClearCompletedCommand}" />
+                <Button Grid.Column="2" Content="Queue leeren" Padding="8,4" FontSize="12" Command="{Binding Batch.ClearAllCommand}" />
+                <Button Grid.Column="4"
+                        Content="Nur Auto-Sync prüfen"
+                        Padding="10,5"
+                        IsEnabled="{Binding !Batch.IsRunning}"
+                        Command="{Binding Batch.RunAutoSyncQueueCommand}" />
+                <Button Grid.Column="5"
+                        Content="Abbrechen"
+                        Padding="10,5"
+                        IsVisible="{Binding Batch.IsRunning}"
+                        Command="{Binding Batch.CancelBatchCommand}" />
+                <Button Grid.Column="6"
+                        Content="Queue komplett exportieren (MKV)"
+                        FontWeight="SemiBold"
+                        Padding="12,5"
+                        IsEnabled="{Binding !Batch.IsRunning}"
+                        Command="{Binding Batch.StartExportQueueCommand}" />
+              </Grid>
+
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                <ProgressBar Grid.Column="0" Minimum="0" Maximum="100" Value="{Binding Batch.OverallProgressPercent}" Height="8" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="{Binding Batch.BatchStatusText}" FontSize="12" Opacity="0.9" />
+              </Grid>
+
+              <TextBox Text="{Binding Batch.BatchLogText}"
+                       IsReadOnly="True"
+                       AcceptsReturn="True"
+                       Height="96"
+                       Watermark="Batch-Protokoll…"
+                       FontFamily="Consolas,Monospace"
+                       FontSize="11" />
+            </StackPanel>
+          </Border>
+        </Grid>
+      </TabItem>
+    </TabControl>
   </Grid>
 </Window>
