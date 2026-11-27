@@ -36,6 +36,50 @@ public sealed class AutoSyncAnalyzerTests
     }
 
     [Fact]
+    public void FastFft_FindBestNormalizedMatchSubSample_InterpolatesFractionalPeak()
+    {
+        var reference = new double[120];
+        var search = new double[400];
+
+        // Smooth Gaussian pulse centered at sample 60.0 in reference, and at 210.35 in search -> lag = 150.35
+        for (int i = 0; i < reference.Length; i++)
+        {
+            double d = i - 60.0;
+            reference[i] = Math.Exp(-(d * d) / 18.0);
+        }
+
+        for (int i = 0; i < search.Length; i++)
+        {
+            double d = i - 210.35;
+            search[i] = Math.Exp(-(d * d) / 18.0);
+        }
+
+        (int bestIdx, double subSampleIdx, double peakNcc, _) = FastFft.FindBestNormalizedMatchSubSample(reference, search);
+
+        Assert.Equal(150, bestIdx);
+        Assert.InRange(subSampleIdx, 150.25, 150.45);
+        Assert.True(peakNcc > 0.99);
+    }
+
+    [Fact]
+    public void DetectCommercialCutWarning_ReportsMidEpisodeSpliceWhenTwoConsistentClustersExist()
+    {
+        var anchors = new List<AnchorSyncMatch>
+        {
+            new(145, 131, 8235, 0.6, 8.0),
+            new(315, 294, 8236, 0.7, 10.0),
+            new(400, 375, 8234, 0.6, 7.5),
+            new(995, 945, 8978, 0.5, 5.0),
+            new(1250, 1190, 8978, 0.7, 11.5)
+        };
+
+        string? warning = AutoSyncAnalyzer.DetectCommercialCutWarning(anchors, primaryOffsetMs: 8235);
+        Assert.NotNull(warning);
+        Assert.Contains("Schnitt-Sprung", warning);
+        Assert.Contains("8978", warning);
+    }
+
+    [Fact]
     public void EvaluateCandidates_DetectsConstantOffsetWithoutStretch()
     {
         // Simulate 45-minute show with 1800s+ timeline and +1750ms offset, stretch=1.0

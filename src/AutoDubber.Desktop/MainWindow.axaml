@@ -4,7 +4,7 @@
         xmlns:views="clr-namespace:AutoDubber.Desktop.Views"
         x:Class="AutoDubber.Desktop.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Title="AutoDubber"
+        Title="{Binding WindowTitle}"
         Width="1480"
         Height="900"
         MinWidth="1080"
@@ -12,12 +12,13 @@
   <Grid RowDefinitions="Auto,*" Margin="12" RowSpacing="10">
     <!-- Top Toolbar -->
     <Border Grid.Row="0" Padding="10" CornerRadius="6" Background="#1E1F24" BorderThickness="1" BorderBrush="#33FFFFFF">
-      <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto" ColumnSpacing="8">
+      <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,Auto,*,Auto" ColumnSpacing="8">
         <Button Grid.Column="0" Content="Projekt öffnen…" Click="OnOpenProjectClick" />
-        <Button Grid.Column="1" Content="Projekt speichern…" Click="OnSaveProjectClick" />
-        <Button Grid.Column="2" Content="Hauptdatei wählen…" Click="OnSelectPrimaryClick" />
-        <Button Grid.Column="3" Content="+ Zusatzdatei…" Click="OnAddAdditionalClick" />
-        <TextBlock Grid.Column="5" Text="{Binding StatusText}" VerticalAlignment="Center" Opacity="0.85" />
+        <Button Grid.Column="1" Content="Projekt speichern (Strg+S)" Click="OnSaveProjectClick" />
+        <Button Grid.Column="2" Content="Projekt speichern unter…" Click="OnSaveProjectAsClick" />
+        <Button Grid.Column="3" Content="Hauptdatei wählen…" Click="OnSelectPrimaryClick" />
+        <Button Grid.Column="4" Content="+ Zusatzdatei…" Click="OnAddAdditionalClick" />
+        <TextBlock Grid.Column="6" Text="{Binding StatusText}" VerticalAlignment="Center" Opacity="0.85" />
       </Grid>
     </Border>
 
@@ -144,15 +145,20 @@
                 BorderBrush="#33FFFFFF"
                 IsEnabled="{Binding HasSelectedAdditionalSource}">
           <StackPanel Spacing="8">
-            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6">
               <TextBlock Grid.Column="0" Text="SYNC-ANPASSUNG (für ausgewählte Zusatzdatei)" FontSize="11" FontWeight="Bold" Opacity="0.8" VerticalAlignment="Center" />
-              <Button Grid.Column="1"
+              <CheckBox Grid.Column="1"
+                        Content="Extrem genau (500 Hz)"
+                        IsChecked="{Binding UseUltraPrecisionSync}"
+                        FontSize="11"
+                        ToolTip.Tip="Scannt die komplette Audiospur an bis zu 16 Ankerpunkten inkl. Schnitt-Erkennung und 500-Hz-Sub-Sample-Verfeinerung" />
+              <Button Grid.Column="2"
                       Content="Auto-Sync (FFT)"
                       Padding="10,3"
                       FontWeight="SemiBold"
                       IsEnabled="{Binding !IsAnalyzingSync}"
                       Command="{Binding RunAutoSyncCommand}" />
-              <Button Grid.Column="2" Content="Zurücksetzen" Padding="8,3" Command="{Binding ResetSyncCommand}" />
+              <Button Grid.Column="3" Content="Zurücksetzen" Padding="8,3" Command="{Binding ResetSyncCommand}" />
             </Grid>
 
             <TextBlock Text="{Binding AutoSyncResultText}"

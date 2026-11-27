@@ -106,14 +106,14 @@ Letzte Aktualisierung: **2026-11-27**
      - Direkte `-1s`- und `+1s`-Buttons in der Transportleiste ergänzt.
   2. **Flüssig mitlaufende Live-Wellenform & Zoom**: `WaveformSourceCache` (100 Hz) + 30-Hz-UI-Scroll-Timer mit Hintergrund-Prefetching und wählbarer Fenstergröße (`10 s`, `30 s`, `1 min`, `2 min`); Offset-/Stretch-/Zoom-Änderungen werden direkt aus dem Cache verzögerungsfrei dargestellt.
   3. **2-stufige Mehrpunkt-FFT-Kreuzkorrelation (`AutoSyncAnalyzer` + `FastFft`)**:
-     - Stufe 1 scannt die komplette Zusatzspur bei 25 Hz (40 ms) über 250-Hz-Tiefpass- und Fullband-Log-RMS-Hüllkurven an bis zu 5 Ankerpunkten (robust gegen abweichende Sprachen, Schnitte und große Intros).
-     - Stufe 2 verfeinert den Konsens-Offset lokal bei 200 Hz (5 ms Genauigkeit); u. a. verifiziert an `Sample.Series S01E01` (~95 % Konfidenz).
-     - UI-Button `Auto-Sync (FFT)` mit Fortschritts- & Konfidenz-Anzeige direkt im Sync-Panel.
+     - Modus **Standard** (5 Anker) und **Extrem genau (500 Hz)** (`AutoSyncPrecision.Ultra`: paralleles Auslesen beider Spuren, 16 dichte Anker bei 25 Hz mit enger Cluster-Konsistenz, **500-Hz-Parabel-Sub-Sample-Interpolation** `< 2 ms`, automatische Erkennung von Werbeschnitt-Sprüngen).
+     - Verifiziert an `Sample.Series S01E01`: erkennt exakt `1.042708 (PAL 25 → 23,976 fps)`, `+8979,6 ms` / `+8262 ms` und meldet den `-718 ms` Schnitt-Sprung.
+     - UI-Button `Auto-Sync (FFT)` + Toggle `Extrem genau (500 Hz)` sowie **`Projekt speichern (Strg+S)`** und **`Projekt speichern unter…`** in der Toolbar.
   4. **Cross-Platform-Packaging-Doku**: Publish- und Laufzeit-Anleitung für Windows, Linux und macOS in [`README.md`](../README.md) ergänzt.
-  5. **Tests**: `AutoSyncAnalyzerTests` & `AudioWaveformExtractorTests` (inkl. Cache-Slicing, FFT-Lag-Test, 45-Minuten-Drift-Simulation und FFmpeg-PAL-NTSC-Integrationstest).
+  5. **Tests**: `AutoSyncAnalyzerTests` & `AudioWaveformExtractorTests` (inkl. Cache-Slicing, Parabel-Sub-Sample-Peak, Schnitt-Erkennung, 45-Minuten-Drift-Simulation und FFmpeg-PAL-NTSC-Integrationstest).
 - **Verifiziert**:
   - `dotnet build` mit `0` Warnungen und `0` Fehlern.
-  - `dotnet test` mit `32/32` bestandenen Tests.
+  - `dotnet test` mit `34/34` bestandenen Tests.
 
 ---
 

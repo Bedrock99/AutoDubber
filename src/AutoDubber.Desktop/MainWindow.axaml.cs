@@ -26,6 +26,17 @@ public partial class MainWindow : Window
 
         AdditionalDropZone.AddHandler(DragDrop.DragOverEvent, OnFileDragOver);
         AdditionalDropZone.AddHandler(DragDrop.DropEvent, OnAdditionalDrop);
+
+        AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
+    }
+
+    private async void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.S && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            e.Handled = true;
+            await SaveProjectOrPromptAsync();
+        }
     }
 
     protected override async void OnClosing(WindowClosingEventArgs e)
@@ -122,13 +133,34 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OnSaveProjectClick(object? sender, RoutedEventArgs e)
+    private async void OnSaveProjectClick(object? sender, RoutedEventArgs e) =>
+        await SaveProjectOrPromptAsync();
+
+    private async void OnSaveProjectAsClick(object? sender, RoutedEventArgs e) =>
+        await SaveProjectAsAsync();
+
+    private async Task SaveProjectOrPromptAsync()
     {
+        if (!string.IsNullOrWhiteSpace(_viewModel.CurrentProjectPath))
+        {
+            await _viewModel.SaveProjectAsync(_viewModel.CurrentProjectPath);
+            return;
+        }
+
+        await SaveProjectAsAsync();
+    }
+
+    private async Task SaveProjectAsAsync()
+    {
+        string suggestedName = !string.IsNullOrWhiteSpace(_viewModel.CurrentProjectPath)
+            ? Path.GetFileName(_viewModel.CurrentProjectPath)
+            : "project.autodubber.json";
+
         IStorageFile? file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
-            Title = "AutoDubber-Projekt speichern",
+            Title = "AutoDubber-Projekt speichern unter",
             DefaultExtension = "autodubber.json",
-            SuggestedFileName = "project.autodubber.json",
+            SuggestedFileName = suggestedName,
             FileTypeChoices = [new FilePickerFileType("AutoDubber Project") { Patterns = ["*.autodubber.json", "*.json"] }]
         });
 

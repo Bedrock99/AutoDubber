@@ -83,9 +83,20 @@ public static class FastFft
         ReadOnlySpan<double> reference,
         ReadOnlySpan<double> search)
     {
+        (int bestIdx, _, double peakNcc, double zScore) = FindBestNormalizedMatchSubSample(reference, search);
+        return (bestIdx, peakNcc, zScore);
+    }
+
+    /// <summary>
+    /// Finds both integer lag and 3-point parabolic sub-sample lag maximizing normalized cross-correlation.
+    /// </summary>
+    public static (int BestIndex, double SubSampleIndex, double PeakNcc, double ZScore) FindBestNormalizedMatchSubSample(
+        ReadOnlySpan<double> reference,
+        ReadOnlySpan<double> search)
+    {
         if (reference.IsEmpty || search.Length < reference.Length)
         {
-            return (0, 0.0, 0.0);
+            return (0, 0.0, 0.0, 0.0);
         }
 
         int m = reference.Length;
@@ -100,7 +111,7 @@ public static class FastFft
 
         if (refEnergy <= 1e-12)
         {
-            return (0, 0.0, 0.0);
+            return (0, 0.0, 0.0, 0.0);
         }
 
         // Prefix sum of squared search samples for O(1) window energy normalization
@@ -138,12 +149,14 @@ public static class FastFft
         double bestNcc = -1.0;
         double sum = 0.0;
         double sumSq = 0.0;
+        var nccValues = new double[validCount];
 
         for (int k = 0; k < validCount; k++)
         {
             double winEnergy = prefixSq[k + m] - prefixSq[k];
             double denom = Math.Sqrt(refEnergy * Math.Max(winEnergy, 1e-12));
             double ncc = denom > 1e-12 ? fa[k].Real / denom : 0.0;
+            nccValues[k] = ncc;
 
             sum += ncc;
             sumSq += ncc * ncc;
@@ -155,11 +168,25 @@ public static class FastFft
             }
         }
 
+        double subSampleIdx = bestIdx;
+        if (bestIdx > 0 && bestIdx < validCount - 1)
+        {
+            double y0 = nccValues[bestIdx - 1];
+            double y1 = nccValues[bestIdx];
+            double y2 = nccValues[bestIdx + 1];
+            double denom = 2.0 * (y0 - (2.0 * y1) + y2);
+            if (Math.Abs(denom) > 1e-9)
+            {
+                double delta = Math.Clamp((y0 - y2) / denom, -0.5, 0.5);
+                subSampleIdx = bestIdx + delta;
+            }
+        }
+
         double mean = sum / validCount;
         double variance = Math.Max(0.0, (sumSq / validCount) - (mean * mean));
         double std = Math.Sqrt(variance);
         double zScore = std > 1e-9 ? (bestNcc - mean) / std : 0.0;
 
-        return (bestIdx, bestNcc, zScore);
+        return (bestIdx, subSampleIdx, bestNcc, zScore);
     }
 }

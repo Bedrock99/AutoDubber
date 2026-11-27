@@ -100,7 +100,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private bool _isAnalyzingSync;
 
     [ObservableProperty]
+    private bool _useUltraPrecisionSync = true;
+
+    [ObservableProperty]
     private string _autoSyncResultText = string.Empty;
+
+    [ObservableProperty]
+    private string? _currentProjectPath;
+
+    [ObservableProperty]
+    private string _windowTitle = "AutoDubber";
+
+    partial void OnCurrentProjectPathChanged(string? value)
+    {
+        WindowTitle = string.IsNullOrWhiteSpace(value)
+            ? "AutoDubber"
+            : $"AutoDubber — {Path.GetFileName(value)}";
+    }
 
     partial void OnIsPlayingChanged(bool value)
     {
@@ -474,7 +490,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
 
         IsAnalyzingSync = true;
-        AutoSyncResultText = "Analysiere Audio-Ankerpunkte (8 kHz FFT)…";
+        AutoSyncResultText = UseUltraPrecisionSync
+            ? "Extrem-Präzise FFT-Analyse läuft (kann einige Sekunden dauern)…"
+            : "Analysiere Audio-Ankerpunkte (8 kHz FFT)…";
         StatusText = "Auto-Sync läuft…";
 
         try
@@ -484,6 +502,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 ? StretchMode.PreservePitch
                 : StretchMode.SpeedAndPitch;
 
+            AutoSyncPrecision precision = UseUltraPrecisionSync
+                ? AutoSyncPrecision.Ultra
+                : AutoSyncPrecision.Standard;
+
             var progress = new Progress<string>(msg => _dispatchToUi(() => AutoSyncResultText = msg));
             AutoSyncResult result = await analyzer.AnalyzeAsync(
                 _project.PrimarySource,
@@ -491,7 +513,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 SelectedAdditionalSource.Model.Source,
                 additionalAudio,
                 mode,
-                progress);
+                progress,
+                precision: precision);
 
             SelectedAdditionalSource.ApplySyncSilently(result.RecommendedSync);
             AutoSyncResultText = result.Summary;
@@ -654,6 +677,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     {
         var audioOptions = new AudioExportOptions(SelectedAudioCodec, SelectedAudioBitrateKbps);
         await ProjectSerializer.SaveToFileAsync(filePath, _project, audioOptions, CopyChapters, OutputMkvPath);
+        CurrentProjectPath = Path.GetFullPath(filePath);
         StatusText = $"Projekt gespeichert: {Path.GetFileName(filePath)}";
     }
 
@@ -665,6 +689,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 await ProjectSerializer.LoadFromFileAsync(filePath);
 
             _project = loaded;
+            CurrentProjectPath = Path.GetFullPath(filePath);
             _primaryWaveformCache = null;
             _secondaryWaveformCache = null;
             SelectedAudioCodec = AvailableAudioCodecs.Contains(audioOpts.Codec) ? audioOpts.Codec : "aac";
