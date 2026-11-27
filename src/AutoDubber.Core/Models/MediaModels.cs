@@ -230,6 +230,64 @@ public sealed class DubProject
         return additional?.Sync ?? SyncSettings.Identity;
     }
 
+    /// <summary>
+    /// Removes an additional media source and all of its output tracks, renormalizing track order.
+    /// </summary>
+    public bool RemoveAdditionalSource(Guid sourceId)
+    {
+        int removed = AdditionalSources.RemoveAll(s => s.Source.Id == sourceId);
+        if (removed == 0)
+        {
+            return false;
+        }
+
+        OutputTracks.RemoveAll(t => t.SourceId == sourceId);
+        NormalizeTrackOrder();
+        return true;
+    }
+
+    /// <summary>
+    /// Moves an output track up or down in the output order.
+    /// </summary>
+    public bool MoveOutputTrack(Guid trackId, int delta)
+    {
+        if (delta == 0)
+        {
+            return false;
+        }
+
+        List<OutputTrackConfig> ordered = OutputTracks.OrderBy(t => t.Order).ToList();
+        int index = ordered.FindIndex(t => t.Id == trackId);
+        if (index < 0)
+        {
+            return false;
+        }
+
+        int targetIndex = Math.Clamp(index + delta, 0, ordered.Count - 1);
+        if (targetIndex == index)
+        {
+            return false;
+        }
+
+        OutputTrackConfig item = ordered[index];
+        ordered.RemoveAt(index);
+        ordered.Insert(targetIndex, item);
+
+        OutputTracks.Clear();
+        OutputTracks.AddRange(ordered);
+        NormalizeTrackOrder();
+        return true;
+    }
+
+    public void NormalizeTrackOrder()
+    {
+        List<OutputTrackConfig> ordered = OutputTracks.OrderBy(t => t.Order).ToList();
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            ordered[i].Order = i;
+        }
+    }
+
     private void AppendTracksForSource(MediaSource source, bool enabledByDefault, bool includeVideo = true)
     {
         int nextOrder = OutputTracks.Count == 0 ? 0 : OutputTracks.Max(t => t.Order) + 1;

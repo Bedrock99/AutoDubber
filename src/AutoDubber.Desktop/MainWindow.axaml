@@ -1,74 +1,308 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:AutoDubber.Desktop.ViewModels"
         xmlns:views="clr-namespace:AutoDubber.Desktop.Views"
         x:Class="AutoDubber.Desktop.MainWindow"
-        Title="AutoDubber — Live Preview (M3)"
-        Width="1280"
-        Height="800"
-        MinWidth="900"
-        MinHeight="600">
-  <Grid RowDefinitions="Auto,*,Auto" Margin="12" RowSpacing="10">
-    <!-- Top source & quick sync bar (M3 preview test shell; full UI in M4) -->
-    <Border Grid.Row="0" Padding="10" CornerRadius="6" BorderThickness="1" BorderBrush="#33888888">
-      <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8" RowDefinitions="Auto,Auto" RowSpacing="8">
-        <Button Grid.Row="0" Grid.Column="0" Content="Hauptdatei wählen..." Click="OnSelectPrimaryClick" />
-        <TextBlock Grid.Row="0" Grid.Column="1" x:Name="PrimaryPathText" Text="Keine Hauptdatei geladen" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-        <Button Grid.Row="0" Grid.Column="2" Content="Zusatzdatei wählen..." Click="OnSelectAdditionalClick" />
-        <TextBlock Grid.Row="0" Grid.Column="3" Grid.ColumnSpan="4" x:Name="AdditionalPathText" Text="Keine Zusatzdatei geladen" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-
-        <StackPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="7" Orientation="Horizontal" Spacing="10">
-          <TextBlock Text="Offset (ms):" VerticalAlignment="Center" />
-          <TextBox x:Name="OffsetBox" Text="0" Width="90" KeyDown="OnSyncInputKeyDown" />
-          <Button Content="-100ms" Click="OnNudgeOffsetMinus100" />
-          <Button Content="+100ms" Click="OnNudgeOffsetPlus100" />
-          <TextBlock Text="Stretch:" VerticalAlignment="Center" Margin="8,0,0,0" />
-          <TextBox x:Name="StretchBox" Text="1.0" Width="95" KeyDown="OnSyncInputKeyDown" />
-          <Button Content="25 → 23,976" Click="OnPresetPalToNtscClick" />
-          <Button Content="Sync anwenden" Click="OnApplySyncClick" FontWeight="SemiBold" />
-          <TextBlock x:Name="StatusText" Text="Bereit" VerticalAlignment="Center" Opacity="0.75" Margin="12,0,0,0" />
-        </StackPanel>
+        x:DataType="vm:MainWindowViewModel"
+        Title="AutoDubber"
+        Width="1480"
+        Height="900"
+        MinWidth="1080"
+        MinHeight="680">
+  <Grid RowDefinitions="Auto,*" Margin="12" RowSpacing="10">
+    <!-- Top Toolbar -->
+    <Border Grid.Row="0" Padding="10" CornerRadius="6" Background="#1E1F24" BorderThickness="1" BorderBrush="#33FFFFFF">
+      <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto" ColumnSpacing="8">
+        <Button Grid.Column="0" Content="Projekt öffnen…" Click="OnOpenProjectClick" />
+        <Button Grid.Column="1" Content="Projekt speichern…" Click="OnSaveProjectClick" />
+        <Button Grid.Column="2" Content="Hauptdatei wählen…" Click="OnSelectPrimaryClick" />
+        <Button Grid.Column="3" Content="+ Zusatzdatei…" Click="OnAddAdditionalClick" />
+        <TextBlock Grid.Column="5" Text="{Binding StatusText}" VerticalAlignment="Center" Opacity="0.85" />
       </Grid>
     </Border>
 
-    <!-- Video viewport -->
-    <Border Grid.Row="1" Background="#000000" CornerRadius="6" ClipToBounds="True">
-      <Grid>
-        <views:MpvVideoView x:Name="VideoView" />
-        <TextBlock x:Name="PlayerErrorBanner"
-                   IsVisible="False"
-                   HorizontalAlignment="Center"
-                   VerticalAlignment="Center"
-                   TextWrapping="Wrap"
-                   MaxWidth="640"
-                   Foreground="#FFCC66"
-                   Margin="24" />
-      </Grid>
-    </Border>
+    <!-- Main 2-Column Workspace -->
+    <Grid Grid.Row="1" ColumnDefinitions="1.05*,6,1.25*">
+      <!-- Left Column: Sources, Output Tracks, Sync Controls -->
+      <Grid Grid.Column="0" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="10">
+        <!-- Primary Source Drop Zone -->
+        <Border Grid.Row="0"
+                x:Name="PrimaryDropZone"
+                DragDrop.AllowDrop="True"
+                Padding="10"
+                CornerRadius="6"
+                Background="#18191E"
+                BorderThickness="1"
+                BorderBrush="#444A88FF">
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+            <StackPanel Grid.Column="0" Spacing="2">
+              <TextBlock Text="HAUPTDATEI (Master-Video &amp; Zeitachse)" FontSize="11" FontWeight="Bold" Foreground="#7AB3FF" />
+              <TextBlock Text="{Binding PrimaryFileName}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+              <TextBlock Text="{Binding PrimarySummary}" FontSize="12" Opacity="0.7" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+            <Button Grid.Column="1" Content="Ändern…" VerticalAlignment="Center" Click="OnSelectPrimaryClick" />
+          </Grid>
+        </Border>
 
-    <!-- Transport & active output track selection -->
-    <Border Grid.Row="2" Padding="10" CornerRadius="6" BorderThickness="1" BorderBrush="#33888888">
-      <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
-        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-          <TextBlock Grid.Column="0" x:Name="CurrentTimeText" Text="00:00:00" VerticalAlignment="Center" FontFamily="Consolas,Monospace" />
-          <Slider Grid.Column="1"
-                  x:Name="TimelineSlider"
-                  Minimum="0"
-                  Maximum="100"
-                  Value="0"
-                  PointerReleased="OnTimelinePointerReleased" />
-          <TextBlock Grid.Column="2" x:Name="TotalTimeText" Text="00:00:00" VerticalAlignment="Center" FontFamily="Consolas,Monospace" />
-        </Grid>
+        <!-- Additional Sources Drop Zone + List -->
+        <Border Grid.Row="1"
+                x:Name="AdditionalDropZone"
+                DragDrop.AllowDrop="True"
+                Padding="10"
+                CornerRadius="6"
+                Background="#18191E"
+                BorderThickness="1"
+                BorderBrush="#33FFFFFF">
+          <StackPanel Spacing="6">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Grid.Column="0" Text="ZUSATZDATEIEN (hier reinziehen für Audio / Untertitel)" FontSize="11" FontWeight="Bold" Opacity="0.8" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Content="+ Hinzufügen" Padding="8,4" Click="OnAddAdditionalClick" />
+            </Grid>
+            <ListBox ItemsSource="{Binding AdditionalSources}"
+                     SelectedItem="{Binding SelectedAdditionalSource}"
+                     MaxHeight="135"
+                     Background="Transparent">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="vm:AdditionalSourceViewModel">
+                  <Grid ColumnDefinitions="Auto,*,Auto,Auto" ColumnSpacing="8" Margin="2">
+                    <Border Grid.Column="0" Background="#2B3A55" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
+                      <TextBlock Text="{Binding Badge}" FontSize="11" FontWeight="SemiBold" Foreground="#A9CBFF" />
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                      <TextBlock Text="{Binding FileName}" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding Summary}" FontSize="11" Opacity="0.7" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="2"
+                               Text="{Binding OffsetMs, StringFormat='{}{0:+0;-0;0} ms'}"
+                               FontSize="11"
+                               VerticalAlignment="Center"
+                               Opacity="0.8" />
+                    <Button Grid.Column="3"
+                            Content="✕"
+                            Padding="6,2"
+                            Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).RemoveAdditionalSourceCommand}"
+                            CommandParameter="{Binding}" />
+                  </Grid>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+          </StackPanel>
+        </Border>
 
-        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
-          <Button x:Name="PlayPauseButton" Content="Play / Pause" Click="OnPlayPauseClick" />
-          <Button Content="-1 Frame" Click="OnFrameBackClick" />
-          <Button Content="+1 Frame" Click="OnFrameForwardClick" />
-          <TextBlock Text="Audio:" VerticalAlignment="Center" Margin="12,0,0,0" />
-          <ComboBox x:Name="AudioTrackCombo" MinWidth="220" SelectionChanged="OnAudioTrackSelectionChanged" />
-          <TextBlock Text="Untertitel:" VerticalAlignment="Center" Margin="8,0,0,0" />
-          <ComboBox x:Name="SubtitleTrackCombo" MinWidth="220" SelectionChanged="OnSubtitleTrackSelectionChanged" />
-        </StackPanel>
+        <!-- Output Tracks Selection & Order -->
+        <Border Grid.Row="2" Padding="10" CornerRadius="6" Background="#18191E" BorderThickness="1" BorderBrush="#33FFFFFF">
+          <Grid RowDefinitions="Auto,Auto,*" RowSpacing="6">
+            <TextBlock Grid.Row="0" Text="ENDVIDEO-SPUREN (Auswahl gilt 1:1 für Vorschau &amp; MKV)" FontSize="11" FontWeight="Bold" Opacity="0.8" />
+            <Grid Grid.Row="1" ColumnDefinitions="32,52,65,70,*,60,115,36,36" ColumnSpacing="4" Margin="4,0">
+              <TextBlock Grid.Column="0" Text="Ein" FontSize="11" Opacity="0.65" HorizontalAlignment="Center" />
+              <TextBlock Grid.Column="1" Text="Pos" FontSize="11" Opacity="0.65" HorizontalAlignment="Center" />
+              <TextBlock Grid.Column="2" Text="Quelle" FontSize="11" Opacity="0.65" />
+              <TextBlock Grid.Column="3" Text="Typ" FontSize="11" Opacity="0.65" />
+              <TextBlock Grid.Column="4" Text="Format" FontSize="11" Opacity="0.65" />
+              <TextBlock Grid.Column="5" Text="Sprache" FontSize="11" Opacity="0.65" />
+              <TextBlock Grid.Column="6" Text="Titel" FontSize="11" Opacity="0.65" />
+              <TextBlock Grid.Column="7" Text="Def" FontSize="11" Opacity="0.65" HorizontalAlignment="Center" />
+              <TextBlock Grid.Column="8" Text="Forc" FontSize="11" Opacity="0.65" HorizontalAlignment="Center" />
+            </Grid>
+            <ScrollViewer Grid.Row="2">
+              <ItemsControl ItemsSource="{Binding OutputTracks}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:OutputTrackViewModel">
+                    <Border Padding="4,3" Margin="0,1" CornerRadius="4" Background="#22FFFFFF">
+                      <Grid ColumnDefinitions="32,52,65,70,*,60,115,36,36" ColumnSpacing="4">
+                        <CheckBox Grid.Column="0" IsChecked="{Binding IsEnabled}" HorizontalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" HorizontalAlignment="Center">
+                          <Button Content="↑" Padding="4,1" FontSize="11"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).MoveTrackUpCommand}"
+                                  CommandParameter="{Binding}" />
+                          <Button Content="↓" Padding="4,1" FontSize="11"
+                                  Command="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).MoveTrackDownCommand}"
+                                  CommandParameter="{Binding}" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="2" Text="{Binding SourceLabel}" VerticalAlignment="Center" FontSize="12" />
+                        <TextBlock Grid.Column="3" Text="{Binding TypeLabel}" VerticalAlignment="Center" FontSize="12" />
+                        <TextBlock Grid.Column="4" Text="{Binding CodecDetails}" VerticalAlignment="Center" FontSize="11" Opacity="0.8" TextTrimming="CharacterEllipsis" />
+                        <TextBox Grid.Column="5" Text="{Binding OutputLanguage}" FontSize="12" Padding="4,2" Watermark="deu" />
+                        <TextBox Grid.Column="6" Text="{Binding OutputTitle}" FontSize="12" Padding="4,2" Watermark="Titel" />
+                        <CheckBox Grid.Column="7" IsChecked="{Binding IsDefault}" HorizontalAlignment="Center" />
+                        <CheckBox Grid.Column="8" IsChecked="{Binding IsForced}" HorizontalAlignment="Center" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </ScrollViewer>
+          </Grid>
+        </Border>
+
+        <!-- Sync Controls for Selected Additional Source -->
+        <Border Grid.Row="3"
+                Padding="10"
+                CornerRadius="6"
+                Background="#18191E"
+                BorderThickness="1"
+                BorderBrush="#33FFFFFF"
+                IsEnabled="{Binding HasSelectedAdditionalSource}">
+          <StackPanel Spacing="8">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Grid.Column="0" Text="SYNC-ANPASSUNG (für ausgewählte Zusatzdatei)" FontSize="11" FontWeight="Bold" Opacity="0.8" VerticalAlignment="Center" />
+              <Button Grid.Column="1" Content="Zurücksetzen" Padding="8,3" Command="{Binding ResetSyncCommand}" />
+            </Grid>
+
+            <!-- Offset row -->
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <TextBlock Text="Offset (ms):" VerticalAlignment="Center" Width="76" />
+              <Button Content="-1s" Padding="6,4" Command="{Binding NudgeOffsetCommand}">
+                <Button.CommandParameter><x:Double>-1000</x:Double></Button.CommandParameter>
+              </Button>
+              <Button Content="-100" Padding="6,4" Command="{Binding NudgeOffsetCommand}">
+                <Button.CommandParameter><x:Double>-100</x:Double></Button.CommandParameter>
+              </Button>
+              <Button Content="-10" Padding="6,4" Command="{Binding NudgeOffsetCommand}">
+                <Button.CommandParameter><x:Double>-10</x:Double></Button.CommandParameter>
+              </Button>
+              <TextBox Text="{Binding SelectedAdditionalSource.OffsetMs}" Width="88" HorizontalContentAlignment="Right" />
+              <Button Content="+10" Padding="6,4" Command="{Binding NudgeOffsetCommand}">
+                <Button.CommandParameter><x:Double>10</x:Double></Button.CommandParameter>
+              </Button>
+              <Button Content="+100" Padding="6,4" Command="{Binding NudgeOffsetCommand}">
+                <Button.CommandParameter><x:Double>100</x:Double></Button.CommandParameter>
+              </Button>
+              <Button Content="+1s" Padding="6,4" Command="{Binding NudgeOffsetCommand}">
+                <Button.CommandParameter><x:Double>1000</x:Double></Button.CommandParameter>
+              </Button>
+            </StackPanel>
+
+            <!-- Stretch row -->
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="Stretch:" VerticalAlignment="Center" Width="76" />
+              <TextBox Text="{Binding SelectedAdditionalSource.StretchFactor}" Width="105" />
+              <Button Content="25→23,976" Padding="7,4" Command="{Binding ApplyPalToNtscPresetCommand}" />
+              <Button Content="23,976→25" Padding="7,4" Command="{Binding ApplyNtscToPalPresetCommand}" />
+              <Button Content="24→23,976" Padding="7,4" Command="{Binding ApplyFilm24ToNtscPresetCommand}" />
+              <CheckBox Content="Tonhöhe erhalten" IsChecked="{Binding SelectedAdditionalSource.PreservePitch}" Margin="6,0,0,0" />
+            </StackPanel>
+
+            <!-- 2-Point Calibration Expander -->
+            <Expander Header="2-Punkt-Kalibrierung (Start &amp; Ende abgleichen)" Padding="4">
+              <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="Auto,*,Auto,Auto,*" RowSpacing="6" ColumnSpacing="6" Margin="0,6,0,0">
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="Punkt 1 Master:" VerticalAlignment="Center" FontSize="12" />
+                <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding SelectedAdditionalSource.CalMaster1}" FontSize="12" />
+                <Button Grid.Row="0" Grid.Column="2" Content="Jetzt" Padding="6,3" Command="{Binding CaptureMasterPoint1Command}" />
+                <TextBlock Grid.Row="0" Grid.Column="3" Text="Zusatz 1:" VerticalAlignment="Center" FontSize="12" />
+                <TextBox Grid.Row="0" Grid.Column="4" Text="{Binding SelectedAdditionalSource.CalSource1}" FontSize="12" />
+
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="Punkt 2 Master:" VerticalAlignment="Center" FontSize="12" />
+                <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding SelectedAdditionalSource.CalMaster2}" FontSize="12" />
+                <Button Grid.Row="1" Grid.Column="2" Content="Jetzt" Padding="6,3" Command="{Binding CaptureMasterPoint2Command}" />
+                <TextBlock Grid.Row="1" Grid.Column="3" Text="Zusatz 2:" VerticalAlignment="Center" FontSize="12" />
+                <TextBox Grid.Row="1" Grid.Column="4" Text="{Binding SelectedAdditionalSource.CalSource2}" FontSize="12" />
+
+                <Button Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="5"
+                        Content="Offset &amp; Stretch aus 2 Punkten berechnen"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Center"
+                        Command="{Binding ApplyTwoPointCalibrationCommand}" />
+              </Grid>
+            </Expander>
+          </StackPanel>
+        </Border>
       </Grid>
-    </Border>
+
+      <GridSplitter Grid.Column="1" Background="Transparent" ResizeDirection="Columns" />
+
+      <!-- Right Column: Live Preview & MKV Export -->
+      <Grid Grid.Column="2" RowDefinitions="*,Auto,Auto" RowSpacing="10">
+        <!-- Video Viewport -->
+        <Border Grid.Row="0" Background="#000000" CornerRadius="6" ClipToBounds="True">
+          <Grid>
+            <views:MpvVideoView x:Name="VideoView" />
+            <TextBlock Text="{Binding PlayerErrorText}"
+                       IsVisible="{Binding HasPlayerError}"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center"
+                       TextWrapping="Wrap"
+                       MaxWidth="520"
+                       Foreground="#FFCC66"
+                       Margin="24" />
+          </Grid>
+        </Border>
+
+        <!-- Transport & Preview Track Switcher -->
+        <Border Grid.Row="1" Padding="10" CornerRadius="6" Background="#18191E" BorderThickness="1" BorderBrush="#33FFFFFF">
+          <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
+            <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+              <TextBlock Grid.Column="0" Text="{Binding CurrentTimeText}" VerticalAlignment="Center" FontFamily="Consolas,Monospace" />
+              <Slider Grid.Column="1"
+                      x:Name="TimelineSlider"
+                      Minimum="0"
+                      Maximum="{Binding TimelineMaximum}"
+                      Value="{Binding TimelineValue}" />
+              <TextBlock Grid.Column="2" Text="{Binding TotalTimeText}" VerticalAlignment="Center" FontFamily="Consolas,Monospace" />
+            </Grid>
+
+            <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="6">
+              <Button Grid.Column="0" Content="{Binding PlayPauseText}" MinWidth="68" Command="{Binding TogglePlayPauseCommand}" />
+              <Button Grid.Column="1" Content="-1 Fr" Command="{Binding FrameStepBackCommand}" />
+              <Button Grid.Column="2" Content="+1 Fr" Command="{Binding FrameStepForwardCommand}" />
+              <Button Grid.Column="3" Content="↻ Neu laden" Command="{Binding ReloadPreviewNowCommand}" />
+              <TextBlock Grid.Column="5" Text="Lautstärke:" VerticalAlignment="Center" FontSize="12" Opacity="0.8" />
+              <Slider Grid.Column="6" Width="100" Minimum="0" Maximum="120" Value="{Binding VolumePercent}" VerticalAlignment="Center" />
+            </Grid>
+
+            <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto,*" ColumnSpacing="8">
+              <TextBlock Grid.Column="0" Text="Vorschau-Audio:" VerticalAlignment="Center" FontSize="12" />
+              <ComboBox Grid.Column="1" ItemsSource="{Binding PreviewAudioTracks}" SelectedItem="{Binding SelectedPreviewAudio}" HorizontalAlignment="Stretch" />
+              <TextBlock Grid.Column="2" Text="Untertitel:" VerticalAlignment="Center" FontSize="12" />
+              <ComboBox Grid.Column="3" ItemsSource="{Binding PreviewSubtitleTracks}" SelectedItem="{Binding SelectedPreviewSubtitle}" HorizontalAlignment="Stretch" />
+            </Grid>
+          </Grid>
+        </Border>
+
+        <!-- MKV Export Panel -->
+        <Border Grid.Row="2" Padding="10" CornerRadius="6" Background="#18191E" BorderThickness="1" BorderBrush="#33FFFFFF">
+          <StackPanel Spacing="8">
+            <TextBlock Text="ENDVIDEO EXPORT (MKV · Video Copy)" FontSize="11" FontWeight="Bold" Opacity="0.8" />
+
+            <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+              <TextBlock Grid.Column="0" Text="Ziel-MKV:" VerticalAlignment="Center" />
+              <TextBox Grid.Column="1" Text="{Binding OutputMkvPath}" Watermark="Pfad zur Ausgabe-.mkv…" />
+              <Button Grid.Column="2" Content="Durchsuchen…" Click="OnBrowseOutputClick" />
+            </Grid>
+
+            <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="8">
+              <TextBlock Grid.Column="0" Text="Stretch-Audio:" VerticalAlignment="Center" FontSize="12" />
+              <ComboBox Grid.Column="1" ItemsSource="{Binding AvailableAudioCodecs}" SelectedItem="{Binding SelectedAudioCodec}" Width="90" />
+              <ComboBox Grid.Column="2" ItemsSource="{Binding AvailableAudioBitrates}" SelectedItem="{Binding SelectedAudioBitrateKbps}" Width="82" />
+              <CheckBox Grid.Column="3" Content="Kapitel" IsChecked="{Binding CopyChapters}" />
+              <Button Grid.Column="5"
+                      Content="Abbrechen"
+                      IsVisible="{Binding IsExporting}"
+                      Command="{Binding CancelExportCommand}" />
+              <Button Grid.Column="6"
+                      Content="Endvideo bauen"
+                      FontWeight="SemiBold"
+                      IsEnabled="{Binding !IsExporting}"
+                      Command="{Binding ExportMkvCommand}" />
+            </Grid>
+
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+              <ProgressBar Grid.Column="0" Minimum="0" Maximum="100" Value="{Binding ExportProgressPercent}" Height="8" VerticalAlignment="Center" />
+              <CheckBox Grid.Column="1" Content="FFmpeg-Log" IsChecked="{Binding ShowFfmpegLog}" FontSize="12" />
+            </Grid>
+
+            <TextBlock Text="{Binding ExportStatusText}" FontSize="12" Opacity="0.85" />
+
+            <TextBox Text="{Binding FfmpegLogText}"
+                     IsVisible="{Binding ShowFfmpegLog}"
+                     IsReadOnly="True"
+                     AcceptsReturn="True"
+                     Height="110"
+                     FontFamily="Consolas,Monospace"
+                     FontSize="11" />
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Grid>
   </Grid>
 </Window>

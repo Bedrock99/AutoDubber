@@ -1,0 +1,747 @@
+using System.Collections.ObjectModel;
+using System.Globalization;
+using System.Text;
+using Avalonia.Threading;
+using AutoDubber.Core.Execution;
+using AutoDubber.Core.Inspection;
+using AutoDubber.Core.Models;
+using AutoDubber.Core.Pipeline;
+using AutoDubber.Core.Serialization;
+using AutoDubber.Core.Sync;
+using AutoDubber.Desktop.Player;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
+namespace AutoDubber.Desktop.ViewModels;
+
+public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
+{
+    private readonly PreviewCoordinator _previewCoordinator = new();
+    private readonly Action<Action> _dispatchToUi;
+    private readonly StringBuilder _logBuffer = new();
+
+    private DubProject _project = new();
+    private LibMpvPlayer? _player;
+    private CancellationTokenSource? _exportCts;
+    private TimeSpan _currentMasterPosition = TimeSpan.Zero;
+    private TimeSpan _previewBaseSeek = TimeSpan.Zero;
+    private bool _suppressPlayerTrackSync;
+    private bool _isTimelineDragging;
+    private bool _disposed;
+
+    public MainWindowViewModel(Action<Action>? dispatchToUi = null)
+    {
+        _dispatchToUi = dispatchToUi ?? (action => Dispatcher.UIThread.Post(action));
+        _previewCoordinator.SessionStarted += OnPreviewSessionStarted;
+        _previewCoordinator.SessionFailed += OnPreviewSessionFailed;
+    }
+
+    public ObservableCollection<AdditionalSourceViewModel> AdditionalSources { get; } = [];
+    public ObservableCollection<OutputTrackViewModel> OutputTracks { get; } = [];
+    public ObservableCollection<PreviewTrackOption> PreviewAudioTracks { get; } = [new(null, "Aus (Stumm)")];
+    public ObservableCollection<PreviewTrackOption> PreviewSubtitleTracks { get; } = [new(null, "Aus (Keine Untertitel)")];
+
+    public IReadOnlyList<string> AvailableAudioCodecs { get; } = ["aac", "eac3", "ac3", "flac", "libopus"];
+    public IReadOnlyList<int> AvailableAudioBitrates { get; } = [192, 256, 320, 448, 640];
+
+    [ObservableProperty]
+    private bool _hasPrimarySource;
+
+    [ObservableProperty]
+    private string _primaryFileName = "Hauptdatei hierher ziehen oder auswählen…";
+
+    [ObservableProperty]
+    private string _primarySummary = "Liefert das verlustfreie Master-Video (-c:v copy) und die Zeitachse.";
+
+    [ObservableProperty]
+    private AdditionalSourceViewModel? _selectedAdditionalSource;
+
+    [ObservableProperty]
+    private bool _hasSelectedAdditionalSource;
+
+    [ObservableProperty]
+    private double _timelineMaximum = 100.0;
+
+    [ObservableProperty]
+    private double _timelineValue;
+
+    [ObservableProperty]
+    private string _currentTimeText = "00:00:00";
+
+    [ObservableProperty]
+    private string _totalTimeText = "00:00:00";
+
+    [ObservableProperty]
+    private string _playPauseText = "Play";
+
+    [ObservableProperty]
+    private double _volumePercent = 100.0;
+
+    [ObservableProperty]
+    private PreviewTrackOption? _selectedPreviewAudio;
+
+    [ObservableProperty]
+    private PreviewTrackOption? _selectedPreviewSubtitle;
+
+    [ObservableProperty]
+    private string _statusText = "Bereit";
+
+    [ObservableProperty]
+    private string? _playerErrorText;
+
+    [ObservableProperty]
+    private bool _hasPlayerError;
+
+    [ObservableProperty]
+    private string _outputMkvPath = string.Empty;
+
+    [ObservableProperty]
+    private string _selectedAudioCodec = "aac";
+
+    [ObservableProperty]
+    private int _selectedAudioBitrateKbps = 320;
+
+    [ObservableProperty]
+    private bool _copyChapters = true;
+
+    [ObservableProperty]
+    private bool _isExporting;
+
+    [ObservableProperty]
+    private double _exportProgressPercent;
+
+    [ObservableProperty]
+    private string _exportStatusText = string.Empty;
+
+    [ObservableProperty]
+    private string _ffmpegLogText = string.Empty;
+
+    [ObservableProperty]
+    private bool _showFfmpegLog;
+
+    partial void OnSelectedAdditionalSourceChanged(AdditionalSourceViewModel? value)
+    {
+        HasSelectedAdditionalSource = value is not null;
+    }
+
+    partial void OnVolumePercentChanged(double value)
+    {
+        _player?.SetVolume(value);
+    }
+
+    partial void OnSelectedPreviewAudioChanged(PreviewTrackOption? value)
+    {
+        if (_suppressPlayerTrackSync || value is null) return;
+        _player?.SetAudioTrack(value.OneBasedIndex);
+    }
+
+    partial void OnSelectedPreviewSubtitleChanged(PreviewTrackOption? value)
+    {
+        if (_suppressPlayerTrackSync || value is null) return;
+        _player?.SetSubtitleTrack(value.OneBasedIndex);
+    }
+
+    public void AttachPlayer(LibMpvPlayer player)
+    {
+        _player = player;
+        player.SetVolume(VolumePercent);
+
+        player.PositionChanged += pos =>
+        {
+            if (_disposed || _isTimelineDragging) return;
+            TimeSpan master = _previewBaseSeek + pos;
+            _currentMasterPosition = master;
+            _dispatchToUi(() =>
+            {
+                CurrentTimeText = FormatTime(master);
+                if (TimelineMaximum > 0)
+                {
+                    TimelineValue = Math.Clamp(master.TotalSeconds, 0, TimelineMaximum);
+                }
+            });
+        };
+
+        player.PauseChanged += paused =>
+        {
+            if (_disposed) return;
+            _dispatchToUi(() => PlayPauseText = paused ? "Play" : "Pause");
+        };
+
+        player.FileLoaded += () =>
+        {
+            if (_disposed) return;
+            _dispatchToUi(() =>
+            {
+                ApplySelectedTracksToPlayer();
+                StatusText = "Live-Vorschau aktiv (Single Pipeline)";
+            });
+        };
+
+        _dispatchToUi(() =>
+        {
+            HasPlayerError = false;
+            PlayerErrorText = null;
+            StatusText = "libmpv bereit";
+        });
+    }
+
+    public void ReportPlayerUnavailable(string message)
+    {
+        _dispatchToUi(() =>
+        {
+            PlayerErrorText = message;
+            HasPlayerError = true;
+            StatusText = "libmpv nicht verfügbar";
+        });
+    }
+
+    public async Task LoadPrimaryFileAsync(string filePath)
+    {
+        try
+        {
+            StatusText = "Analysiere Hauptdatei…";
+            var inspector = new FFprobeInspector();
+            MediaSource source = await inspector.InspectAsync(filePath, isPrimary: true);
+
+            _project.SetPrimarySource(source);
+            ApplyPrimaryMetadataToUi(source);
+
+            if (string.IsNullOrWhiteSpace(OutputMkvPath))
+            {
+                OutputMkvPath = SuggestOutputPath(source.FilePath);
+            }
+
+            RebuildTrackViewModels();
+            await StartPreviewAtAsync(TimeSpan.Zero);
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Fehler beim Laden der Hauptdatei: {ex.Message}";
+        }
+    }
+
+    public async Task AddAdditionalFilesAsync(IEnumerable<string> filePaths)
+    {
+        try
+        {
+            var inspector = new FFprobeInspector();
+            bool addedAny = false;
+
+            foreach (string path in filePaths)
+            {
+                if (!File.Exists(path)) continue;
+
+                StatusText = $"Analysiere {Path.GetFileName(path)}…";
+                MediaSource source = await inspector.InspectAsync(path, isPrimary: false);
+                AdditionalMediaSource entry = _project.AddAdditionalSource(source);
+
+                var vm = new AdditionalSourceViewModel(entry, AdditionalSources.Count + 1, OnAdditionalSyncChanged);
+                AdditionalSources.Add(vm);
+                SelectedAdditionalSource = vm;
+                addedAny = true;
+            }
+
+            if (!addedAny) return;
+
+            RebuildTrackViewModels();
+            if (_project.PrimarySource is not null)
+            {
+                await StartPreviewAtAsync(_currentMasterPosition);
+            }
+            else
+            {
+                StatusText = "Zusatzdatei hinzugefügt. Bitte Hauptdatei laden.";
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Fehler beim Hinzufügen: {ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    private async Task RemoveAdditionalSourceAsync(AdditionalSourceViewModel? vm)
+    {
+        if (vm is null) return;
+
+        if (_project.RemoveAdditionalSource(vm.Id))
+        {
+            AdditionalSources.Remove(vm);
+            if (SelectedAdditionalSource == vm)
+            {
+                SelectedAdditionalSource = AdditionalSources.FirstOrDefault();
+            }
+
+            RebuildTrackViewModels();
+            if (_project.PrimarySource is not null && _project.OutputTracks.Any(t => t.IsEnabled))
+            {
+                await StartPreviewAtAsync(_currentMasterPosition);
+            }
+            else
+            {
+                await _previewCoordinator.StopAsync();
+            }
+        }
+    }
+
+    [RelayCommand]
+    private void MoveTrackUp(OutputTrackViewModel? track) => MoveTrack(track, -1);
+
+    [RelayCommand]
+    private void MoveTrackDown(OutputTrackViewModel? track) => MoveTrack(track, +1);
+
+    private void MoveTrack(OutputTrackViewModel? track, int delta)
+    {
+        if (track is null) return;
+        if (_project.MoveOutputTrack(track.Config.Id, delta))
+        {
+            RebuildTrackViewModels();
+            RequestDebouncedPreviewReload();
+        }
+    }
+
+    [RelayCommand]
+    private void NudgeOffset(double deltaMs)
+    {
+        if (SelectedAdditionalSource is null) return;
+        SelectedAdditionalSource.OffsetMs = Math.Round(SelectedAdditionalSource.OffsetMs + deltaMs, 3);
+    }
+
+    [RelayCommand]
+    private void ApplyPalToNtscPreset() => ApplyStretchFactor(SyncMath.Pal25ToNtsc23976Factor);
+
+    [RelayCommand]
+    private void ApplyNtscToPalPreset() => ApplyStretchFactor(SyncMath.Ntsc23976ToPal25Factor);
+
+    [RelayCommand]
+    private void ApplyFilm24ToNtscPreset() => ApplyStretchFactor(SyncMath.Film24ToNtsc23976Factor);
+
+    [RelayCommand]
+    private void ResetSync()
+    {
+        if (SelectedAdditionalSource is null) return;
+        SelectedAdditionalSource.ApplySyncSilently(SyncSettings.Identity);
+        RequestDebouncedPreviewReload();
+    }
+
+    [RelayCommand]
+    private void CaptureMasterPoint1()
+    {
+        if (SelectedAdditionalSource is null) return;
+        SelectedAdditionalSource.CalMaster1 = FormatPreciseTime(_currentMasterPosition);
+    }
+
+    [RelayCommand]
+    private void CaptureMasterPoint2()
+    {
+        if (SelectedAdditionalSource is null) return;
+        SelectedAdditionalSource.CalMaster2 = FormatPreciseTime(_currentMasterPosition);
+    }
+
+    [RelayCommand]
+    private void ApplyTwoPointCalibration()
+    {
+        if (SelectedAdditionalSource is null) return;
+
+        try
+        {
+            TimeSpan m1 = ParseTimeInput(SelectedAdditionalSource.CalMaster1);
+            TimeSpan s1 = ParseTimeInput(SelectedAdditionalSource.CalSource1);
+            TimeSpan m2 = ParseTimeInput(SelectedAdditionalSource.CalMaster2);
+            TimeSpan s2 = ParseTimeInput(SelectedAdditionalSource.CalSource2);
+
+            StretchMode mode = SelectedAdditionalSource.PreservePitch
+                ? StretchMode.PreservePitch
+                : StretchMode.SpeedAndPitch;
+
+            SyncSettings calibrated = SyncMath.FromTwoPointCalibration(m1, s1, m2, s2, mode);
+            SelectedAdditionalSource.ApplySyncSilently(calibrated);
+            RequestDebouncedPreviewReload(immediate: true);
+            StatusText = string.Create(CultureInfo.InvariantCulture,
+                $"2-Punkt-Sync: Offset {calibrated.OffsetMs:0.##} ms, Stretch {calibrated.StretchFactor:0.######}");
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Kalibrierungsfehler: {ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    private void ReloadPreviewNow() => RequestDebouncedPreviewReload(immediate: true);
+
+    [RelayCommand]
+    private void TogglePlayPause() => _player?.TogglePause();
+
+    [RelayCommand]
+    private void FrameStepBack() => _player?.FrameStepBackward();
+
+    [RelayCommand]
+    private void FrameStepForward() => _player?.FrameStepForward();
+
+    public void BeginTimelineDrag() => _isTimelineDragging = true;
+
+    public async Task CommitTimelineSeekAsync(double targetSeconds)
+    {
+        _isTimelineDragging = false;
+        if (_project.PrimarySource is null) return;
+        await StartPreviewAtAsync(TimeSpan.FromSeconds(Math.Max(0, targetSeconds)));
+    }
+
+    [RelayCommand]
+    private async Task ExportMkvAsync()
+    {
+        if (IsExporting) return;
+
+        if (_project.PrimarySource is null)
+        {
+            StatusText = "Bitte zuerst eine Hauptdatei laden.";
+            return;
+        }
+
+        if (!_project.OutputTracks.Any(t => t.IsEnabled))
+        {
+            StatusText = "Mindestens eine Output-Spur muss aktiviert sein.";
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(OutputMkvPath))
+        {
+            OutputMkvPath = SuggestOutputPath(_project.PrimarySource.FilePath);
+        }
+
+        IsExporting = true;
+        ExportProgressPercent = 0;
+        ExportStatusText = "Starte Export…";
+        _logBuffer.Clear();
+        FfmpegLogText = string.Empty;
+
+        _exportCts = new CancellationTokenSource();
+        var exporter = new MkvExporter();
+
+        var progress = new Progress<ExportProgress>(p =>
+        {
+            _dispatchToUi(() =>
+            {
+                if (p.ProgressRatio is { } ratio)
+                {
+                    ExportProgressPercent = Math.Clamp(ratio * 100.0, 0, 100);
+                }
+
+                string speedPart = string.IsNullOrWhiteSpace(p.Speed) ? string.Empty : $" · {p.Speed}";
+                ExportStatusText = $"{p.StatusText} {FormatTime(p.ProcessedTime)}{speedPart}";
+            });
+        });
+
+        try
+        {
+            var audioOptions = new AudioExportOptions(
+                Codec: SelectedAudioCodec,
+                BitrateKbps: SelectedAudioBitrateKbps);
+
+            ExportResult result = await exporter.ExportAsync(
+                _project,
+                OutputMkvPath,
+                audioOptions: audioOptions,
+                copyChapters: CopyChapters,
+                progress: progress,
+                onFfmpegLogLine: AppendLogLine,
+                cancellationToken: _exportCts.Token);
+
+            ExportProgressPercent = 100;
+            ExportStatusText = $"Fertig ({result.Elapsed:mm\\:ss}) -> {Path.GetFileName(result.OutputPath)}";
+            StatusText = "MKV-Export abgeschlossen.";
+        }
+        catch (OperationCanceledException)
+        {
+            ExportStatusText = "Export abgebrochen.";
+            StatusText = "Export abgebrochen.";
+        }
+        catch (Exception ex)
+        {
+            ExportStatusText = $"Export fehlgeschlagen: {ex.Message}";
+            StatusText = "Export fehlgeschlagen.";
+            ShowFfmpegLog = true;
+        }
+        finally
+        {
+            IsExporting = false;
+            _exportCts?.Dispose();
+            _exportCts = null;
+        }
+    }
+
+    [RelayCommand]
+    private void CancelExport() => _exportCts?.Cancel();
+
+    public async Task SaveProjectAsync(string filePath)
+    {
+        var audioOptions = new AudioExportOptions(SelectedAudioCodec, SelectedAudioBitrateKbps);
+        await ProjectSerializer.SaveToFileAsync(filePath, _project, audioOptions, CopyChapters, OutputMkvPath);
+        StatusText = $"Projekt gespeichert: {Path.GetFileName(filePath)}";
+    }
+
+    public async Task LoadProjectAsync(string filePath)
+    {
+        try
+        {
+            (DubProject loaded, AudioExportOptions audioOpts, bool copyChapters, string? lastOut) =
+                await ProjectSerializer.LoadFromFileAsync(filePath);
+
+            _project = loaded;
+            SelectedAudioCodec = AvailableAudioCodecs.Contains(audioOpts.Codec) ? audioOpts.Codec : "aac";
+            SelectedAudioBitrateKbps = audioOpts.BitrateKbps;
+            CopyChapters = copyChapters;
+            OutputMkvPath = lastOut ?? string.Empty;
+
+            if (_project.PrimarySource is not null)
+            {
+                ApplyPrimaryMetadataToUi(_project.PrimarySource);
+            }
+            else
+            {
+                HasPrimarySource = false;
+                PrimaryFileName = "Hauptdatei hierher ziehen oder auswählen…";
+                PrimarySummary = string.Empty;
+            }
+
+            AdditionalSources.Clear();
+            for (int i = 0; i < _project.AdditionalSources.Count; i++)
+            {
+                AdditionalSources.Add(new AdditionalSourceViewModel(
+                    _project.AdditionalSources[i],
+                    i + 1,
+                    OnAdditionalSyncChanged));
+            }
+            SelectedAdditionalSource = AdditionalSources.FirstOrDefault();
+
+            RebuildTrackViewModels();
+            if (_project.PrimarySource is not null && _project.OutputTracks.Any(t => t.IsEnabled))
+            {
+                await StartPreviewAtAsync(TimeSpan.Zero);
+            }
+            else
+            {
+                StatusText = $"Projekt geladen: {Path.GetFileName(filePath)}";
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Fehler beim Projektladen: {ex.Message}";
+        }
+    }
+
+    private void ApplyStretchFactor(double factor)
+    {
+        if (SelectedAdditionalSource is null) return;
+        SelectedAdditionalSource.StretchFactor = Math.Round(factor, 7);
+    }
+
+    private void ApplyPrimaryMetadataToUi(MediaSource source)
+    {
+        HasPrimarySource = true;
+        PrimaryFileName = Path.GetFileName(source.FilePath);
+
+        MediaTrack? vid = source.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Video);
+        string res = vid?.Width is > 0 && vid.Height is > 0 ? $"{vid.Width}x{vid.Height} " : string.Empty;
+        string fps = vid?.FrameRate is > 0 ? string.Create(CultureInfo.InvariantCulture, $"· {vid.FrameRate:0.###} fps ") : string.Empty;
+        string dur = source.Duration is { } d ? $"· {FormatTime(d)}" : string.Empty;
+        PrimarySummary = $"{res}{fps}{dur}".Trim();
+
+        double totalSec = source.Duration?.TotalSeconds ?? 0;
+        TimelineMaximum = totalSec > 0 ? totalSec : 100;
+        TotalTimeText = FormatTime(source.Duration ?? TimeSpan.Zero);
+    }
+
+    private void RebuildTrackViewModels()
+    {
+        OutputTracks.Clear();
+        var additionalIndexMap = new Dictionary<Guid, int>();
+        for (int i = 0; i < AdditionalSources.Count; i++)
+        {
+            additionalIndexMap[AdditionalSources[i].Id] = i + 1;
+        }
+
+        foreach (OutputTrackConfig config in _project.OutputTracks.OrderBy(t => t.Order))
+        {
+            (MediaSource Source, MediaTrack Track)? resolved = _project.ResolveTrack(config);
+            if (resolved is null) continue;
+
+            string sourceLabel = resolved.Value.Source.IsPrimary
+                ? "Haupt"
+                : additionalIndexMap.TryGetValue(resolved.Value.Source.Id, out int idx)
+                    ? $"Zusatz {idx}"
+                    : "Zusatz";
+
+            OutputTracks.Add(new OutputTrackViewModel(
+                config,
+                resolved.Value.Track,
+                sourceLabel,
+                affectsPreviewPipeline =>
+                {
+                    if (affectsPreviewPipeline)
+                    {
+                        RequestDebouncedPreviewReload();
+                    }
+                }));
+        }
+    }
+
+    private void OnAdditionalSyncChanged(AdditionalSourceViewModel _) => RequestDebouncedPreviewReload();
+
+    private void RequestDebouncedPreviewReload(bool immediate = false)
+    {
+        if (_project.PrimarySource is null || !_project.OutputTracks.Any(t => t.IsEnabled))
+        {
+            return;
+        }
+
+        StatusText = "Aktualisiere Vorschau…";
+        _previewCoordinator.RequestDebouncedReload(
+            _project,
+            _currentMasterPosition,
+            immediate ? TimeSpan.Zero : TimeSpan.FromMilliseconds(250),
+            new AudioExportOptions(SelectedAudioCodec, SelectedAudioBitrateKbps));
+    }
+
+    private async Task StartPreviewAtAsync(TimeSpan masterPosition)
+    {
+        if (_project.PrimarySource is null || !_project.OutputTracks.Any(t => t.IsEnabled))
+        {
+            return;
+        }
+
+        StatusText = $"Starte Vorschau bei {FormatTime(masterPosition)}…";
+        await _previewCoordinator.StartOrSeekAsync(
+            _project,
+            masterPosition,
+            new AudioExportOptions(SelectedAudioCodec, SelectedAudioBitrateKbps));
+    }
+
+    private void OnPreviewSessionStarted(PreviewStreamSession session)
+    {
+        _dispatchToUi(() =>
+        {
+            _previewBaseSeek = session.StartTime;
+            _currentMasterPosition = session.StartTime;
+            CurrentTimeText = FormatTime(session.StartTime);
+            TimelineValue = Math.Clamp(session.StartTime.TotalSeconds, 0, TimelineMaximum);
+
+            PopulatePreviewTrackSelectors(session.Spec.OutputStreams);
+
+            if (_player is not null)
+            {
+                _player.LoadUrl(session.StreamUrl);
+                _player.Play();
+            }
+        });
+    }
+
+    private void OnPreviewSessionFailed(Exception ex)
+    {
+        _dispatchToUi(() => StatusText = $"Vorschau-Fehler: {ex.Message}");
+    }
+
+    private void PopulatePreviewTrackSelectors(IReadOnlyList<OutputStreamPlan> streams)
+    {
+        _suppressPlayerTrackSync = true;
+        try
+        {
+            int? prevAudio = SelectedPreviewAudio?.OneBasedIndex;
+            int? prevSub = SelectedPreviewSubtitle?.OneBasedIndex;
+
+            PreviewAudioTracks.Clear();
+            PreviewAudioTracks.Add(new PreviewTrackOption(null, "Aus (Stumm)"));
+
+            PreviewSubtitleTracks.Clear();
+            PreviewSubtitleTracks.Add(new PreviewTrackOption(null, "Aus (Keine Untertitel)"));
+
+            int audioIndex = 1;
+            int subIndex = 1;
+
+            foreach (OutputStreamPlan plan in streams)
+            {
+                string lang = string.IsNullOrWhiteSpace(plan.Config.OutputLanguage) ? "und" : plan.Config.OutputLanguage;
+                string title = string.IsNullOrWhiteSpace(plan.Config.OutputTitle) ? plan.SourceTrack.CodecName : plan.Config.OutputTitle;
+
+                if (plan.SourceTrack.Type == MediaTrackType.Audio)
+                {
+                    PreviewAudioTracks.Add(new PreviewTrackOption(audioIndex, $"#{audioIndex} [{lang}] {title}"));
+                    audioIndex++;
+                }
+                else if (plan.SourceTrack.Type == MediaTrackType.Subtitle)
+                {
+                    PreviewSubtitleTracks.Add(new PreviewTrackOption(subIndex, $"#{subIndex} [{lang}] {title}"));
+                    subIndex++;
+                }
+            }
+
+            SelectedPreviewAudio = PreviewAudioTracks.FirstOrDefault(x => x.OneBasedIndex == prevAudio)
+                ?? (PreviewAudioTracks.Count > 1 ? PreviewAudioTracks[1] : PreviewAudioTracks[0]);
+
+            SelectedPreviewSubtitle = PreviewSubtitleTracks.FirstOrDefault(x => x.OneBasedIndex == prevSub)
+                ?? PreviewSubtitleTracks[0];
+        }
+        finally
+        {
+            _suppressPlayerTrackSync = false;
+        }
+    }
+
+    private void ApplySelectedTracksToPlayer()
+    {
+        if (_player is null) return;
+        if (SelectedPreviewAudio is not null) _player.SetAudioTrack(SelectedPreviewAudio.OneBasedIndex);
+        if (SelectedPreviewSubtitle is not null) _player.SetSubtitleTrack(SelectedPreviewSubtitle.OneBasedIndex);
+    }
+
+    private void AppendLogLine(string line)
+    {
+        _dispatchToUi(() =>
+        {
+            _logBuffer.AppendLine(line);
+            if (_logBuffer.Length > 16_000)
+            {
+                _logBuffer.Remove(0, _logBuffer.Length - 12_000);
+            }
+
+            FfmpegLogText = _logBuffer.ToString();
+        });
+    }
+
+    internal static TimeSpan ParseTimeInput(string raw)
+    {
+        string trimmed = raw.Trim().Replace(',', '.');
+        if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds))
+        {
+            return TimeSpan.FromSeconds(seconds);
+        }
+
+        if (TimeSpan.TryParse(trimmed, CultureInfo.InvariantCulture, out TimeSpan parsed))
+        {
+            return parsed;
+        }
+
+        throw new FormatException($"Ungültiges Zeitformat: '{raw}' (erwartet HH:MM:SS.mmm oder Sekunden).");
+    }
+
+    private static string SuggestOutputPath(string primaryPath)
+    {
+        string dir = Path.GetDirectoryName(primaryPath) ?? string.Empty;
+        string name = Path.GetFileNameWithoutExtension(primaryPath);
+        return Path.Combine(dir, $"{name}.dubbed.mkv");
+    }
+
+    private static string FormatTime(TimeSpan ts) =>
+        ts < TimeSpan.Zero ? "00:00:00" : ts.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture);
+
+    private static string FormatPreciseTime(TimeSpan ts) =>
+        ts < TimeSpan.Zero ? "00:00:00.000" : ts.ToString(@"hh\:mm\:ss\.fff", CultureInfo.InvariantCulture);
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _exportCts?.Cancel();
+        await _previewCoordinator.DisposeAsync().ConfigureAwait(false);
+    }
+}

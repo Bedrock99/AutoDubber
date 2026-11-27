@@ -3,10 +3,10 @@
   "project": {
     "name": "AutoDubber",
     "description": "Cross-platform .NET 10 tool for muxing a high-quality primary video with additional audio/subtitle tracks, featuring offset/stretch sync and a unified FFmpeg pipeline for both live preview and final MKV export.",
-    "lastUpdated": "2026-11-27T16:22:10+01:00",
-    "currentPhase": "milestone_3_completed",
-    "currentMilestoneId": "M3",
-    "nextMilestoneId": "M4"
+    "lastUpdated": "2026-11-27T16:29:45+01:00",
+    "currentPhase": "milestone_4_completed",
+    "currentMilestoneId": "M4",
+    "nextMilestoneId": "M5"
   },
   "decisions": {
     "runtime": ".NET 10 (net10.0)",
@@ -44,8 +44,8 @@
     },
     "lastVerifiedTests": {
       "command": "dotnet test --verbosity normal",
-      "total": 22,
-      "passed": 22,
+      "total": 24,
+      "passed": 24,
       "failed": 0
     }
   },
@@ -125,13 +125,13 @@
     {
       "id": "M4",
       "title": "Avalonia Desktop-UI, Drag & Drop & Sync-Werkzeuge",
-      "status": "planned",
+      "status": "done",
       "tasks": [
-        { "id": "M4-1", "title": "Drag-&-Drop-Oberfläche für Hauptdatei und Zusatzdateien umsetzen", "status": "planned" },
-        { "id": "M4-2", "title": "Spurenauswahl-Tabelle inkl. Reihenfolge und Metadaten-Bearbeitung bauen", "status": "planned" },
-        { "id": "M4-3", "title": "Sync-Controls (Offset-Schritte, Stretch, FPS-Presets, Pitch-Toggle, 2-Punkt-Kalibrierung) integrieren", "status": "planned" },
-        { "id": "M4-4", "title": "Export-Steuerung, Codec-Optionen, Fortschritt und FFmpeg-Log einbinden", "status": "planned" },
-        { "id": "M4-5", "title": "Projekt-Speichern/Laden (.autodubber.json) implementieren", "status": "planned" }
+        { "id": "M4-1", "title": "Drag-&-Drop-Oberfläche für Hauptdatei und Zusatzdateien umsetzen", "status": "done" },
+        { "id": "M4-2", "title": "Spurenauswahl-Tabelle inkl. Reihenfolge und Metadaten-Bearbeitung bauen", "status": "done" },
+        { "id": "M4-3", "title": "Sync-Controls (Offset-Schritte, Stretch, FPS-Presets, Pitch-Toggle, 2-Punkt-Kalibrierung) integrieren", "status": "done" },
+        { "id": "M4-4", "title": "Export-Steuerung, Codec-Optionen, Fortschritt und FFmpeg-Log einbinden", "status": "done" },
+        { "id": "M4-5", "title": "Projekt-Speichern/Laden (.autodubber.json) implementieren", "status": "done" }
       ],
       "acceptanceCriteria": [
         "Kompletter Workflow von Drag & Drop bis MKV-Export funktioniert vollständig über die GUI."

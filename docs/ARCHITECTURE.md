@@ -94,14 +94,14 @@ AutoDubber.slnx
 │   │   ├── Tools/ToolLocator.cs      # Auflösung & Fähigkeitsprüfung von ffmpeg/ffprobe aus PATH
 │   │   ├── Sync/SyncMath.cs          # Offset/Stretch-Mapping, Seek-Umrechnung, FPS-Presets, 2-Punkt-Kalibrierung
 │   │   ├── Inspection/FFprobeInspector.cs # Stream-, FPS-, Kapitel-, Disposition- & Tag-Analyse
+│   │   ├── Serialization/ProjectSerializer.cs # Projekt-Speichern/Laden (.autodubber.json)
 │   │   ├── Subtitles/SubtitleTimeTransformer.cs # SRT & ASS/SSA Timecode-Transformation
 │   │   ├── Pipeline/MediaPipelineCompiler.cs    # Single Source of Truth (PipelineSpec für Preview & Export)
 │   │   └── Execution/                           # MkvExporter, SubtitlePreparationService, PreviewStreamSession, PreviewCoordinator
 │   └── AutoDubber.Desktop/           # Avalonia UI 11.3.23 (.NET 10, Win/macOS/Linux)
 │       ├── Player/                   # LibMpvLibrary (Cross-Platform Loader), LibMpvPlayer
-│       ├── ViewModels/               # (M4) MainWindowViewModel, TrackViewModel, SyncViewModel
-│       ├── Views/                    # MainWindow + MpvVideoView (NativeControlHost)
-│       └── Services/                 # (M4) DragDrop, ProjectStorage, Dialogs
+│       ├── ViewModels/               # MainWindowViewModel, AdditionalSourceViewModel, OutputTrackViewModel
+│       └── Views/                    # MainWindow (Drag & Drop, Spur-Tabelle, Sync, Export) + MpvVideoView
 └── tests/
-    └── AutoDubber.Core.Tests/        # xUnit-Tests (FFprobeInspector, SyncMath, Subtitles, PipelineCompiler, MkvExporter, PreviewStreamSession)
+    └── AutoDubber.Core.Tests/        # xUnit-Tests (FFprobeInspector, SyncMath, Subtitles, PipelineCompiler, MkvExporter, PreviewStreamSession, ProjectSerializer)
 ```

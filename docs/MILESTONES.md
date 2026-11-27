@@ -8,7 +8,7 @@ Letzte Aktualisierung: **2026-11-27**
 | **M1** | Solution-Setup, Domain-Modell & FFprobe-Inspektion | `done` |
 | **M2** | Single-Pipeline-Compiler & MKV-Export | `done` |
 | **M3** | Live-Vorschau über dieselbe Pipeline (`libmpv` + Pipe) | `done` |
-| **M4** | Avalonia Desktop-UI, Drag & Drop & Sync-Werkzeuge | `planned` |
+| **M4** | Avalonia Desktop-UI, Drag & Drop & Sync-Werkzeuge | `done` |
 | **M5** | Erweiterte Sync-Hilfen (A/B Stereo-Compare & Wellenform) | `planned` |
 | **M6** | Batch-Workflow, Feinschliff & Cross-Platform-Packaging | `planned` |
 
@@ -70,17 +70,18 @@ Letzte Aktualisierung: **2026-11-27**
 
 ---
 
-## M4 — Avalonia Desktop-UI, Drag & Drop & Sync-Werkzeuge (`planned`)
+## M4 — Avalonia Desktop-UI, Drag & Drop & Sync-Werkzeuge (`done`)
 - **Ziel**: Vollständig bedienbare Cross-Platform-Oberfläche für den kompletten Arbeitsablauf.
-- **Aufgaben**:
-  1. Hauptfenster-Layout mit Drag-&-Drop-Zonen (Hauptdatei + beliebige Zusatzdateien).
-  2. Spurenauswahl-Tabelle: Checkboxen, Reihenfolge (Hoch/Runter/Drag), editierbare Metadaten (`Language`, `Title`, `Default`, `Forced`).
-  3. Sync-Steuerung pro Zusatzdatei/Spur: Offset-Schritte (`±10ms`, `±100ms`, `±1s`, Direkteingabe), Stretch-Faktor, FPS-Presets (`25→23.976`, `23.976→25`, `24→23.976`), Pitch-Toggle.
-  4. **2-Punkt-Kalibrierung** (Anfangspunkt + Endpunkt abgleichen → automatische Berechnung von Offset & Stretch).
-  5. Export-Panel mit Audio-Reencode-Einstellungen (für gestretchte Spuren), Zielpfad, Fortschrittsbalken und FFmpeg-Log-Ansicht.
-  6. Projekt speichern/laden (`.autodubber.json`).
-- **Akzeptanzkriterien**:
-  - Kompletter End-to-End-Workflow (Drag & Drop → Sync anpassen → Live prüfen → MKV exportieren) ohne Kommandozeile nutzbar.
+- **Umgesetzt**:
+  1. MVVM-Architektur mit `MainWindowViewModel`, `AdditionalSourceViewModel` und `OutputTrackViewModel` (`CommunityToolkit.Mvvm`).
+  2. Drag-&-Drop-Zonen (`DataTransfer` / `DataFormat.File`) + Datei-Picker für Hauptdatei und beliebig viele Zusatzdateien inkl. Entfernen einzelner Zusatzdateien.
+  3. Spurenauswahl-Tabelle: Checkboxen (`IsEnabled`), Reihenfolge (`↑`/`↓`), editierbare Metadaten (`OutputLanguage`, `OutputTitle`, `IsDefault`, `IsForced`) — direkt gekoppelt an Vorschau & MKV-Export.
+  4. Sync-Steuerung pro Zusatzdatei: Offset-Schritte (`±10ms`, `±100ms`, `±1s`, Direkteingabe), Stretch-Faktor, FPS-Presets (`25→23,976`, `23,976→25`, `24→23,976`), Pitch-Toggle (*Tonhöhe erhalten*) und **2-Punkt-Kalibrierung** (inkl. Übernahme der aktuellen Vorschau-Position).
+  5. Export-Panel: Ziel-MKV-Auswahl, Stretch-Audio-Codec/Bitrate, Kapitel-Toggle, Fortschrittsbalken, `Abbrechen`-Button und aufklappbare FFmpeg-Log-Ansicht.
+  6. `ProjectSerializer` für `.autodubber.json` (Speichern/Laden) + Unit-Tests (`ProjectSerializerTests`).
+- **Verifiziert**:
+  - `dotnet build` (inkl. Avalonia Compiled Bindings) mit `0` Warnungen und `0` Fehlern.
+  - `dotnet test` mit `24/24` bestandenen Tests.
 
 ---
 

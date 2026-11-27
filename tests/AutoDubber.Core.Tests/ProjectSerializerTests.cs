@@ -1,0 +1,78 @@
+using AutoDubber.Core.Inspection;
+using AutoDubber.Core.Models;
+using AutoDubber.Core.Pipeline;
+using AutoDubber.Core.Serialization;
+
+namespace AutoDubber.Core.Tests;
+
+public sealed class ProjectSerializerTests
+{
+    private const string ProbeTemplate = """
+        {
+          "streams": [
+            { "index": 0, "codec_name": "hevc", "codec_type": "video", "width": 1920, "height": 1080, "avg_frame_rate": "24000/1001" },
+            { "index": 1, "codec_name": "eac3", "codec_type": "audio", "sample_rate": "48000", "channels": 6, "disposition": { "default": 1 }, "tags": { "language": "eng", "title": "English" } },
+            { "index": 2, "codec_name": "subrip", "codec_type": "subtitle", "tags": { "language": "deu", "title": "German" } }
+          ],
+          "chapters": [],
+          "format": { "format_name": "matroska,webm", "duration": "1200.0" }
+        }
+        """;
+
+    [Fact]
+    public void SerializeAndDeserialize_PreservesSourcesTrackOrderFlagsAndSyncSettings()
+    {
+        MediaSource primary = FFprobeInspector.ParseJson(ProbeTemplate, "C:/videos/main.mkv", isPrimary: true);
+        MediaSource additional = FFprobeInspector.ParseJson(ProbeTemplate, "C:/videos/de.mkv", isPrimary: false);
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional, new SyncSettings(OffsetMs: -350, StretchFactor: 1.0427, StretchMode.PreservePitch));
+
+        // Move German audio above English audio and customize metadata
+        OutputTrackConfig deAudio = project.OutputTracks.Single(t => t.SourceId == additional.Id && t.SourceStreamIndex == 1);
+        deAudio.OutputLanguage = "ger";
+        deAudio.OutputTitle = "Deutsch Custom";
+        deAudio.IsDefault = true;
+        Assert.True(project.MoveOutputTrack(deAudio.Id, -2));
+
+        var audioOptions = new AudioExportOptions("eac3", 640);
+        string json = ProjectSerializer.Serialize(project, audioOptions, copyChapters: false, lastOutputPath: "C:/videos/out.mkv");
+
+        (DubProject restored, AudioExportOptions restoredAudio, bool copyChapters, string? outPath) = ProjectSerializer.Deserialize(json);
+
+        Assert.NotNull(restored.PrimarySource);
+        Assert.Equal("C:/videos/main.mkv", restored.PrimarySource!.FilePath);
+        Assert.Single(restored.AdditionalSources);
+        Assert.Equal(-350, restored.AdditionalSources[0].Sync.OffsetMs);
+        Assert.Equal(StretchMode.PreservePitch, restored.AdditionalSources[0].Sync.StretchMode);
+
+        Assert.Equal("eac3", restoredAudio.Codec);
+        Assert.Equal(640, restoredAudio.BitrateKbps);
+        Assert.False(copyChapters);
+        Assert.Equal("C:/videos/out.mkv", outPath);
+
+        OutputTrackConfig restoredDeAudio = restored.OutputTracks.Single(t => t.Id == deAudio.Id);
+        Assert.Equal("Deutsch Custom", restoredDeAudio.OutputTitle);
+        Assert.Equal("ger", restoredDeAudio.OutputLanguage);
+        Assert.True(restoredDeAudio.IsDefault);
+        Assert.Equal(deAudio.Order, restoredDeAudio.Order);
+    }
+
+    [Fact]
+    public void RemoveAdditionalSource_RemovesTracksAndNormalizesOrder()
+    {
+        MediaSource primary = FFprobeInspector.ParseJson(ProbeTemplate, "main.mkv", isPrimary: true);
+        MediaSource additional = FFprobeInspector.ParseJson(ProbeTemplate, "de.mkv", isPrimary: false);
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional);
+
+        Assert.Equal(5, project.OutputTracks.Count);
+        Assert.True(project.RemoveAdditionalSource(additional.Id));
+        Assert.Empty(project.AdditionalSources);
+        Assert.Equal(3, project.OutputTracks.Count);
+        Assert.Equal([0, 1, 2], project.OutputTracks.Select(t => t.Order).ToArray());
+    }
+}
