@@ -3,7 +3,7 @@
   "project": {
     "name": "AutoDubber",
     "description": "Cross-platform .NET 10 tool for muxing a high-quality primary video with additional audio/subtitle tracks, featuring offset/stretch sync and a unified FFmpeg pipeline for both live preview and final MKV export.",
-    "lastUpdated": "2026-11-27T17:07:25+01:00",
+    "lastUpdated": "2026-11-27T17:20:00+01:00",
     "currentPhase": "milestone_6_completed",
     "currentMilestoneId": "M6",
     "nextMilestoneId": "M7"
@@ -44,8 +44,8 @@
     },
     "lastVerifiedTests": {
       "command": "dotnet test --verbosity normal",
-      "total": 31,
-      "passed": 31,
+      "total": 32,
+      "passed": 32,
       "failed": 0
     }
   },
@@ -155,14 +155,14 @@
       "status": "done",
       "tasks": [
         { "id": "M6-1", "title": "Pause-Zustand beim Spulen und bei Sync-Änderungen bewahren (kein ungewolltes Autoplay)", "status": "done" },
-        { "id": "M6-2", "title": "-1s/+1s Seek-Buttons und kontinuierliche Wellenform-Aktualisierung während Playback umsetzen", "status": "done" },
-        { "id": "M6-3", "title": "Mehrpunkt-FFT-Kreuzkorrelation (8 kHz Mono -> 200 Hz Onset-Envelope) zur automatischen Erkennung von Offset & FPS-Drift (z. B. 25 vs 23,976) implementieren", "status": "done" },
+        { "id": "M6-2", "title": "-1s/+1s Seek-Buttons, Zoom-Auswahl (10s-2min) und flüssig mitlaufende 30-Hz-Wellenform über WaveformSourceCache umsetzen", "status": "done" },
+        { "id": "M6-3", "title": "2-stufige Mehrpunkt-FFT-Kreuzkorrelation (25 Hz global Lowpass+LogRMS -> 200 Hz Feinverfeinerung) für Offset & FPS-Drift implementieren", "status": "done" },
         { "id": "M6-4", "title": "Cross-Platform-Packaging- und Publish-Doku für Windows/Linux/macOS in README.md ergänzen", "status": "done" }
       ],
       "acceptanceCriteria": [
         "Delay-Änderungen und Spulen starten bei pausierter Vorschau niemals automatisch die Wiedergabe.",
         "Mehrpunkt-FFT-Auto-Sync erkennt sowohl konstante Offsets als auch PAL/NTSC-Speedups zuverlässig.",
-        "dotnet build und dotnet test (31/31) bestehen ohne Fehler."
+        "dotnet build und dotnet test (32/32) bestehen ohne Fehler."
       ]
     },
     {

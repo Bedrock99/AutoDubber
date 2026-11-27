@@ -291,9 +291,15 @@
                 BorderThickness="1"
                 BorderBrush="#33FFFFFF">
           <StackPanel Spacing="4">
-            <Grid ColumnDefinitions="*,Auto">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
               <TextBlock Grid.Column="0" Text="{Binding WaveformStatusText}" FontSize="11" Opacity="0.8" VerticalAlignment="Center" />
-              <Button Grid.Column="1" Content="Wellenform aktualisieren" Padding="8,2" FontSize="11" Command="{Binding RefreshWaveformManualCommand}" />
+              <ComboBox Grid.Column="1"
+                        ItemsSource="{Binding AvailableWaveformSpans}"
+                        SelectedItem="{Binding SelectedWaveformSpan}"
+                        FontSize="11"
+                        Padding="6,2"
+                        MinWidth="120" />
+              <Button Grid.Column="2" Content="Aktualisieren" Padding="8,2" FontSize="11" Command="{Binding RefreshWaveformManualCommand}" />
             </Grid>
             <views:WaveformCompareView Height="68"
                                        PrimaryPeaks="{Binding PrimaryWaveformPeaks}"

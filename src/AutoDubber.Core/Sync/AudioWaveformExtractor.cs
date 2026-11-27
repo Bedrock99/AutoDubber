@@ -13,12 +13,40 @@ public sealed record WaveformEnvelope(
     float RawMaxAmplitude);
 
 /// <summary>
+/// Cached source-timeline audio peaks (100 Hz) allowing zero-latency re-slicing when scrolling, zooming,
+/// or nudging offset/stretch without re-invoking ffmpeg.
+/// </summary>
+public sealed record WaveformSourceCache(
+    string FilePath,
+    int StreamIndex,
+    double SourceStartSec,
+    double SourceEndSec,
+    int PeaksPerSecond,
+    float[] RawPeaks)
+{
+    public bool CoversMasterWindow(TimeSpan windowStart, TimeSpan windowEnd, SyncSettings sync, double marginSec = 0.0)
+    {
+        double reqStart = Math.Max(0.0, SyncMath.ToSourceTime(windowStart, sync).TotalSeconds - marginSec);
+        double reqEnd = SyncMath.ToSourceTime(windowEnd, sync).TotalSeconds + marginSec;
+
+        if (reqEnd <= 0)
+        {
+            return true;
+        }
+
+        // Allow end to hit file EOF if we already extracted up to or past reqEnd, or check strict coverage
+        return reqStart >= SourceStartSec - 0.05 && reqEnd <= SourceEndSec + 0.05;
+    }
+}
+
+/// <summary>
 /// Extracts fast mono PCM windows via ffmpeg and maps them onto the master timeline
-/// (accounting for offset and stretch) for visual sync comparison.
+/// (accounting for offset and stretch) for smooth visual sync comparison.
 /// </summary>
 public sealed class AudioWaveformExtractor
 {
     public const int ExtractionSampleRate = 4000;
+    public const int CachePeaksPerSecond = 100; // 10 ms resolution per cached peak
     private readonly string _ffmpegPath;
 
     public AudioWaveformExtractor(string? ffmpegPathOverride = null)
@@ -26,6 +54,137 @@ public sealed class AudioWaveformExtractor
         _ffmpegPath = ToolLocator.FindExecutable("ffmpeg", ffmpegPathOverride)
             ?? throw new FileNotFoundException(
                 "ffmpeg executable was not found in PATH or at the configured override path.");
+    }
+
+    public async Task<WaveformSourceCache> ExtractSourceCacheAsync(
+        MediaSource source,
+        MediaTrack audioTrack,
+        double centerSourceSec,
+        double bufferHalfSpanSec,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(audioTrack);
+
+        double maxDuration = source.Duration?.TotalSeconds ?? double.MaxValue;
+        double startSec = Math.Max(0.0, centerSourceSec - bufferHalfSpanSec);
+        double endSec = Math.Min(maxDuration, centerSourceSec + bufferHalfSpanSec);
+        double durationSec = endSec - startSec;
+
+        if (durationSec <= 0.01)
+        {
+            return new WaveformSourceCache(source.FilePath, audioTrack.StreamIndex, startSec, startSec, CachePeaksPerSecond, []);
+        }
+
+        short[] samples = await FfmpegPcmReader.ReadMonoS16Async(
+            _ffmpegPath,
+            source.FilePath,
+            audioTrack.StreamIndex,
+            startSec,
+            durationSec,
+            ExtractionSampleRate,
+            cancellationToken).ConfigureAwait(false);
+
+        int samplesPerPeak = ExtractionSampleRate / CachePeaksPerSecond; // 40 samples
+        int peakCount = samples.Length / samplesPerPeak;
+        var peaks = new float[peakCount];
+
+        for (int p = 0; p < peakCount; p++)
+        {
+            int off = p * samplesPerPeak;
+            float maxAmp = 0f;
+            for (int j = 0; j < samplesPerPeak; j++)
+            {
+                int raw = samples[off + j];
+                float amp = raw == short.MinValue ? 1.0f : Math.Abs(raw) / 32768f;
+                if (amp > maxAmp)
+                {
+                    maxAmp = amp;
+                }
+            }
+
+            peaks[p] = maxAmp;
+        }
+
+        double actualEndSec = startSec + (peakCount / (double)CachePeaksPerSecond);
+        return new WaveformSourceCache(
+            source.FilePath,
+            audioTrack.StreamIndex,
+            startSec,
+            actualEndSec,
+            CachePeaksPerSecond,
+            peaks);
+    }
+
+    public static WaveformEnvelope SliceFromCache(
+        WaveformSourceCache? cache,
+        SyncSettings sync,
+        TimeSpan windowStart,
+        TimeSpan windowEnd,
+        int bucketCount = 280)
+    {
+        var peaks = new float[bucketCount];
+        if (cache is null || cache.RawPeaks.Length == 0 || bucketCount <= 0)
+        {
+            return new WaveformEnvelope(windowStart, windowEnd, peaks, 0f);
+        }
+
+        double winStartSec = windowStart.TotalSeconds;
+        double winSpanSec = (windowEnd - windowStart).TotalSeconds;
+        if (winSpanSec <= 0)
+        {
+            return new WaveformEnvelope(windowStart, windowEnd, peaks, 0f);
+        }
+
+        double offsetSec = sync.OffsetMs / 1000.0;
+        float globalMax = 0f;
+
+        for (int b = 0; b < bucketCount; b++)
+        {
+            double m0 = winStartSec + (winSpanSec * b / bucketCount);
+            double m1 = winStartSec + (winSpanSec * (b + 1) / bucketCount);
+
+            double s0 = (m0 - offsetSec) / sync.StretchFactor;
+            double s1 = (m1 - offsetSec) / sync.StretchFactor;
+
+            int idx0 = Math.Max(0, (int)Math.Floor((s0 - cache.SourceStartSec) * cache.PeaksPerSecond));
+            int idx1 = Math.Min(cache.RawPeaks.Length - 1, (int)Math.Floor((s1 - cache.SourceStartSec) * cache.PeaksPerSecond));
+
+            if (idx1 < 0 || idx0 >= cache.RawPeaks.Length || idx0 > idx1)
+            {
+                continue;
+            }
+
+            float maxAmp = 0f;
+            for (int i = idx0; i <= idx1; i++)
+            {
+                float v = cache.RawPeaks[i];
+                if (v > maxAmp)
+                {
+                    maxAmp = v;
+                }
+            }
+
+            peaks[b] = maxAmp;
+            if (maxAmp > globalMax)
+            {
+                globalMax = maxAmp;
+            }
+        }
+
+        if (globalMax >= 0.002f)
+        {
+            for (int b = 0; b < bucketCount; b++)
+            {
+                peaks[b] = Math.Clamp(peaks[b] / globalMax, 0f, 1f);
+            }
+        }
+        else
+        {
+            Array.Clear(peaks);
+        }
+
+        return new WaveformEnvelope(windowStart, windowEnd, peaks, globalMax);
     }
 
     public async Task<WaveformEnvelope> ExtractWindowAsync(
@@ -134,7 +293,6 @@ public sealed class AudioWaveformExtractor
             }
         }
 
-        // Normalize quiet sections so dialogue peaks remain clearly visible, while keeping true silence flat.
         if (globalMax >= 0.002f)
         {
             for (int b = 0; b < bucketCount; b++)

@@ -25,14 +25,16 @@ public sealed record AutoSyncResult(
     IReadOnlyList<AnchorSyncMatch> Anchors);
 
 /// <summary>
-/// Analyzes 8 kHz mono PCM audio across multiple anchor points (e.g. 10%, 35%, 65%, 90%)
-/// via FFT cross-correlation to detect both constant offsets and FPS/speed drift (e.g. 25 vs 23.976 fps).
+/// Two-stage multi-point FFT cross-correlation analyzer:
+/// Stage 1 scans the full additional track at 25 Hz (40 ms) using 250 Hz lowpass + fullband Log-RMS envelopes
+/// to survive cross-language dubbing and large intro/recap cuts or PAL/NTSC drifts.
+/// Stage 2 refines the winning offset locally at 200 Hz (5 ms precision).
 /// </summary>
 public sealed class AutoSyncAnalyzer
 {
     public const int AnalysisSampleRate = 8000;
-    public const int EnvelopeRateHz = 200; // 5 ms resolution per envelope bin
-    private const int SamplesPerEnvelopeBin = AnalysisSampleRate / EnvelopeRateHz; // 40 samples
+    public const int CoarseEnvelopeRateHz = 25;   // 40 ms bins for full-track global search
+    public const int EnvelopeRateHz = 200;        // 5 ms bins for local fine alignment
 
     private readonly string _ffmpegPath;
 
@@ -69,15 +71,33 @@ public sealed class AutoSyncAnalyzer
             throw new InvalidOperationException("Audio tracks must be at least 4 seconds long for multi-point FFT auto-sync.");
         }
 
-        double[] anchorFractions = masterDurationSec >= 120.0
-            ? [0.10, 0.35, 0.65, 0.90]
+        // Step 1: Read full additional track at 8 kHz mono once so global search handles arbitrary intro/recap cuts.
+        statusProgress?.Report("Lese Zusatz-Audiospur (8 kHz Mono) für globale Korrelation…");
+        short[] fullSecondaryPcm = await FfmpegPcmReader.ReadMonoS16Async(
+            _ffmpegPath,
+            additionalSource.FilePath,
+            additionalAudioTrack.StreamIndex,
+            startSeconds: 0.0,
+            durationSeconds: additionalDurationSec,
+            sampleRate: AnalysisSampleRate,
+            cancellationToken).ConfigureAwait(false);
+
+        double[] fullSecondaryLowEnv = BuildLowpassLogRmsEnvelope(fullSecondaryPcm, CoarseEnvelopeRateHz, cutoffHz: 250.0);
+        double[] fullSecondaryFullEnv = BuildLogRmsEnvelope(fullSecondaryPcm, CoarseEnvelopeRateHz);
+
+        double[] anchorFractions = masterDurationSec >= 180.0
+            ? [0.10, 0.28, 0.48, 0.68, 0.86]
             : [0.15, 0.50, 0.85];
 
-        double snippetDurationSec = masterDurationSec >= 120.0 ? 10.0 : Math.Min(6.0, masterDurationSec * 0.25);
-        double searchHalfMarginSec = masterDurationSec >= 180.0 ? 150.0 : Math.Max(15.0, masterDurationSec * 0.45);
+        double snippetDurationSec = masterDurationSec >= 180.0
+            ? 36.0
+            : Math.Min(8.0, masterDurationSec * 0.28);
 
-        var masterEnvelopes = new List<(double MasterStartSec, double[] Envelope)>();
-        var secondaryEnvelopes = new List<(double SearchStartSec, double[] Envelope)>();
+        var masterLowEnvelopes = new List<(double MasterStartSec, double[] Envelope)>();
+        var masterFullEnvelopes = new List<(double MasterStartSec, double[] Envelope)>();
+        var secondaryLowEnvelopes = new List<(double SearchStartSec, double[] Envelope)>();
+        var secondaryFullEnvelopes = new List<(double SearchStartSec, double[] Envelope)>();
+        var masterAnchorPcms = new List<(double MasterStartSec, short[] Pcm)>();
 
         for (int i = 0; i < anchorFractions.Length; i++)
         {
@@ -88,7 +108,7 @@ public sealed class AutoSyncAnalyzer
                 0.0,
                 Math.Max(0.0, masterDurationSec - snippetDurationSec));
 
-            statusProgress?.Report($"Extrahiere 8 kHz Audio-Anker {i + 1}/{anchorFractions.Length} ({fraction * 100:0} %)…");
+            statusProgress?.Report($"Extrahiere Master-Anker {i + 1}/{anchorFractions.Length} ({fraction * 100:0} %)…");
 
             short[] masterPcm = await FfmpegPcmReader.ReadMonoS16Async(
                 _ffmpegPath,
@@ -99,51 +119,86 @@ public sealed class AutoSyncAnalyzer
                 AnalysisSampleRate,
                 cancellationToken).ConfigureAwait(false);
 
-            double[] masterEnv = BuildOnsetEnvelope(masterPcm);
-            masterEnvelopes.Add((masterStart, masterEnv));
-
-            // Center search window around proportional duration position with generous ±margin
-            double expectedCenter = masterStart * (additionalDurationSec / masterDurationSec);
-            double searchStart = Math.Max(0.0, expectedCenter - searchHalfMarginSec);
-            double searchEnd = Math.Min(additionalDurationSec, expectedCenter + snippetDurationSec + searchHalfMarginSec);
-            double searchDur = Math.Max(snippetDurationSec, searchEnd - searchStart);
-
-            short[] secPcm = await FfmpegPcmReader.ReadMonoS16Async(
-                _ffmpegPath,
-                additionalSource.FilePath,
-                additionalAudioTrack.StreamIndex,
-                searchStart,
-                searchDur,
-                AnalysisSampleRate,
-                cancellationToken).ConfigureAwait(false);
-
-            double[] secEnv = BuildOnsetEnvelope(secPcm);
-            secondaryEnvelopes.Add((searchStart, secEnv));
+            masterAnchorPcms.Add((masterStart, masterPcm));
+            masterLowEnvelopes.Add((masterStart, BuildLowpassLogRmsEnvelope(masterPcm, CoarseEnvelopeRateHz, cutoffHz: 250.0)));
+            masterFullEnvelopes.Add((masterStart, BuildLogRmsEnvelope(masterPcm, CoarseEnvelopeRateHz)));
+            secondaryLowEnvelopes.Add((0.0, fullSecondaryLowEnv));
+            secondaryFullEnvelopes.Add((0.0, fullSecondaryFullEnv));
         }
 
-        statusProgress?.Report("Berechne Mehrpunkt-FFT-Kreuzkorrelation…");
+        statusProgress?.Report("Berechne Mehrpunkt-FFT-Kreuzkorrelation (global)…");
 
-        var candidateStretches = BuildCandidateStretchFactors(
-            primaryAudioTrack,
+        List<double> candidateStretches = BuildCandidateStretchFactors(
+            primarySource,
             additionalSource,
             masterDurationSec,
             additionalDurationSec);
 
-        return EvaluateCandidatesFromEnvelopes(
-            masterEnvelopes,
-            secondaryEnvelopes,
+        // Combine lowpass (music/SFX-focused) and fullband Log-RMS evaluations at 25 Hz
+        AutoSyncResult lowResult = EvaluateCandidatesFromEnvelopes(
+            masterLowEnvelopes,
+            secondaryLowEnvelopes,
             candidateStretches,
-            stretchMode);
+            CoarseEnvelopeRateHz,
+            stretchMode,
+            consistencyToleranceMs: 900.0);
+
+        AutoSyncResult fullResult = EvaluateCandidatesFromEnvelopes(
+            masterFullEnvelopes,
+            secondaryFullEnvelopes,
+            candidateStretches,
+            CoarseEnvelopeRateHz,
+            stretchMode,
+            consistencyToleranceMs: 900.0);
+
+        AutoSyncResult coarse = SelectBestCoarseResult(lowResult, fullResult);
+
+        // Stage 2: Fine-tune offset at 200 Hz (5 ms precision) within ±2 seconds around the coarse match
+        statusProgress?.Report("Verfeinere Offset auf 5 ms Genauigkeit…");
+        double fineOffsetMs = RefineFineOffset200Hz(
+            masterAnchorPcms,
+            fullSecondaryPcm,
+            coarse,
+            additionalDurationSec);
+
+        double finalStretch = coarse.RecommendedSync.StretchFactor;
+        bool requiresStretch = Math.Abs(finalStretch - 1.0) >= 1e-5;
+        var finalSync = new SyncSettings(
+            OffsetMs: Math.Round(fineOffsetMs, 1),
+            StretchFactor: Math.Round(finalStretch, 7),
+            StretchMode: stretchMode);
+
+        string stretchNote = DescribeStretch(finalStretch);
+        string summary = string.Create(
+            CultureInfo.InvariantCulture,
+            $"Offset: {finalSync.OffsetMs:+0.#;-0.#;0} ms · Stretch: {finalSync.StretchFactor:0.######} ({stretchNote}) · Konfidenz: {coarse.ConfidenceScore * 100:0}%");
+
+        return new AutoSyncResult(finalSync, requiresStretch, coarse.ConfidenceScore, summary, coarse.Anchors);
     }
 
     /// <summary>
-    /// Pure in-memory multi-point FFT evaluation across candidate stretch factors and 2-point refinement.
+    /// Evaluates candidate stretch factors across multi-point anchor envelopes (used in both production and unit tests).
     /// </summary>
     public static AutoSyncResult EvaluateCandidatesFromEnvelopes(
         IReadOnlyList<(double MasterStartSec, double[] Envelope)> masterEnvelopes,
         IReadOnlyList<(double SearchStartSec, double[] Envelope)> secondaryEnvelopes,
         IReadOnlyList<double> candidateStretches,
-        StretchMode stretchMode = StretchMode.SpeedAndPitch)
+        StretchMode stretchMode = StretchMode.SpeedAndPitch) =>
+        EvaluateCandidatesFromEnvelopes(
+            masterEnvelopes,
+            secondaryEnvelopes,
+            candidateStretches,
+            EnvelopeRateHz,
+            stretchMode,
+            consistencyToleranceMs: 350.0);
+
+    public static AutoSyncResult EvaluateCandidatesFromEnvelopes(
+        IReadOnlyList<(double MasterStartSec, double[] Envelope)> masterEnvelopes,
+        IReadOnlyList<(double SearchStartSec, double[] Envelope)> secondaryEnvelopes,
+        IReadOnlyList<double> candidateStretches,
+        int envelopeRateHz,
+        StretchMode stretchMode = StretchMode.SpeedAndPitch,
+        double consistencyToleranceMs = 450.0)
     {
         if (masterEnvelopes.Count == 0 || masterEnvelopes.Count != secondaryEnvelopes.Count)
         {
@@ -157,37 +212,37 @@ public sealed class AutoSyncAnalyzer
 
         foreach (double stretch in candidateStretches)
         {
-            (double score, double medianOffsetMs, List<AnchorSyncMatch> anchors) =
-                ScoreHypothesis(masterEnvelopes, secondaryEnvelopes, stretch);
+            (double score, double consensusOffsetMs, List<AnchorSyncMatch> anchors) =
+                ScoreHypothesis(masterEnvelopes, secondaryEnvelopes, stretch, envelopeRateHz, consistencyToleranceMs);
 
             if (score > bestScore)
             {
                 bestScore = score;
                 bestStretch = stretch;
-                bestOffsetMs = medianOffsetMs;
+                bestOffsetMs = consensusOffsetMs;
                 bestAnchors = anchors;
             }
         }
 
-        // Refine exact stretch & offset via linear regression only when anchors span enough time
+        // Refine exact stretch & offset via linear regression only when anchors span >= 60s
         // and the free linear fit strictly improves multi-point consistency over standard FPS presets.
         if (bestAnchors.Count >= 2)
         {
             double anchorSpanSec = bestAnchors.Max(a => a.MasterTimeSeconds) - bestAnchors.Min(a => a.MasterTimeSeconds);
-            (double refinedOffsetMs, double refinedStretch) = RefineLinearFit(bestAnchors, bestOffsetMs, bestStretch);
+            (double _, double refinedStretch) = RefineLinearFit(bestAnchors, bestOffsetMs, bestStretch, consistencyToleranceMs);
             if (anchorSpanSec >= 60.0 &&
                 Math.Abs(refinedStretch - bestStretch) > 1e-6 &&
                 refinedStretch > 0.5 &&
                 refinedStretch < 2.0)
             {
-                (double refinedScore, double refinedMedianOffset, List<AnchorSyncMatch> refinedAnchors) =
-                    ScoreHypothesis(masterEnvelopes, secondaryEnvelopes, refinedStretch);
+                (double refinedScore, double refinedConsensusOffset, List<AnchorSyncMatch> refinedAnchors) =
+                    ScoreHypothesis(masterEnvelopes, secondaryEnvelopes, refinedStretch, envelopeRateHz, consistencyToleranceMs);
 
-                if (refinedScore > bestScore * 1.015)
+                if (refinedScore > bestScore * 1.02)
                 {
                     bestScore = refinedScore;
                     bestStretch = SnapStretchIfNearStandard(refinedStretch);
-                    bestOffsetMs = bestStretch == refinedStretch ? refinedMedianOffset : bestOffsetMs;
+                    bestOffsetMs = bestStretch == refinedStretch ? refinedConsensusOffset : bestOffsetMs;
                     bestAnchors = refinedAnchors;
                 }
             }
@@ -197,13 +252,13 @@ public sealed class AutoSyncAnalyzer
         if (Math.Abs(bestStretch - 1.0) < 0.0004)
         {
             bestStretch = 1.0;
-            // Re-evaluate final offset at stretch = 1.0
-            (_, bestOffsetMs, bestAnchors) = ScoreHypothesis(masterEnvelopes, secondaryEnvelopes, 1.0);
+            (_, bestOffsetMs, bestAnchors) = ScoreHypothesis(masterEnvelopes, secondaryEnvelopes, 1.0, envelopeRateHz, consistencyToleranceMs);
         }
 
         bool requiresStretch = Math.Abs(bestStretch - 1.0) >= 1e-5;
         double avgZ = bestAnchors.Count > 0 ? bestAnchors.Average(a => a.ZScore) : 0.0;
-        double confidence = Math.Clamp(avgZ / 8.0, 0.0, 1.0);
+        double avgNcc = bestAnchors.Count > 0 ? bestAnchors.Average(a => a.NormalizedCorrelation) : 0.0;
+        double confidence = Math.Clamp((avgZ / 7.0) * 0.6 + avgNcc * 0.4, 0.0, 1.0);
 
         var recommended = new SyncSettings(
             OffsetMs: Math.Round(bestOffsetMs, 1),
@@ -218,38 +273,36 @@ public sealed class AutoSyncAnalyzer
         return new AutoSyncResult(recommended, requiresStretch, confidence, summary, bestAnchors);
     }
 
-    /// <summary>
-    /// Converts 8 kHz mono s16le PCM into a 200 Hz mean-centered onset/RMS envelope so
-    /// different spoken languages still correlate strongly via cadence, music, and sound effects.
-    /// </summary>
-    public static double[] BuildOnsetEnvelope(ReadOnlySpan<short> pcm8k)
+    public static double[] BuildLogRmsEnvelope(ReadOnlySpan<short> pcm8k, int envelopeRateHz)
     {
-        int binCount = pcm8k.Length / SamplesPerEnvelopeBin;
-        if (binCount <= 2)
+        int samplesPerBin = AnalysisSampleRate / envelopeRateHz;
+        int binCount = pcm8k.Length / samplesPerBin;
+        if (binCount <= 4)
         {
             return [];
         }
 
-        var rms = new double[binCount];
+        var logRms = new double[binCount];
         for (int b = 0; b < binCount; b++)
         {
-            int offset = b * SamplesPerEnvelopeBin;
+            int offset = b * samplesPerBin;
             double sumSq = 0.0;
-            for (int j = 0; j < SamplesPerEnvelopeBin; j++)
+            for (int j = 0; j < samplesPerBin; j++)
             {
                 double s = pcm8k[offset + j] / 32768.0;
                 sumSq += s * s;
             }
 
-            rms[b] = Math.Sqrt(sumSq / SamplesPerEnvelopeBin);
+            double rms = Math.Sqrt(sumSq / samplesPerBin);
+            logRms[b] = Math.Log(0.005 + rms);
         }
 
-        // Subtract local ~1s moving average so slow volume changes don't obscure crisp sync peaks
-        const int halfWindowBins = EnvelopeRateHz / 2; // 0.5s on each side
+        // Remove local 2s moving average so quiet and loud scenes contribute equally
+        int halfWindowBins = envelopeRateHz; // 1.0s on each side
         var prefix = new double[binCount + 1];
         for (int i = 0; i < binCount; i++)
         {
-            prefix[i + 1] = prefix[i] + rms[i];
+            prefix[i + 1] = prefix[i] + logRms[i];
         }
 
         var env = new double[binCount];
@@ -258,16 +311,39 @@ public sealed class AutoSyncAnalyzer
             int lo = Math.Max(0, i - halfWindowBins);
             int hi = Math.Min(binCount - 1, i + halfWindowBins);
             double localMean = (prefix[hi + 1] - prefix[lo]) / (hi - lo + 1);
-            env[i] = rms[i] - localMean;
+            env[i] = logRms[i] - localMean;
         }
 
         return env;
     }
 
-    /// <summary>
-    /// Resamples an envelope by <paramref name="stretchFactor"/> so it aligns onto the master time scale
-    /// (T = t_src * stretchFactor).
-    /// </summary>
+    public static double[] BuildLowpassLogRmsEnvelope(ReadOnlySpan<short> pcm8k, int envelopeRateHz, double cutoffHz = 250.0)
+    {
+        if (pcm8k.Length == 0)
+        {
+            return [];
+        }
+
+        // Two cascaded 1st-order RC lowpass filters emphasize music/bass/SFX while attenuating spoken-language formants.
+        double dt = 1.0 / AnalysisSampleRate;
+        double rc = 1.0 / (2.0 * Math.PI * cutoffHz);
+        double alpha = dt / (rc + dt);
+
+        var filtered = new short[pcm8k.Length];
+        double y1 = 0.0;
+        double y2 = 0.0;
+
+        for (int i = 0; i < pcm8k.Length; i++)
+        {
+            double x = pcm8k[i];
+            y1 += alpha * (x - y1);
+            y2 += alpha * (y1 - y2);
+            filtered[i] = (short)Math.Clamp(y2, short.MinValue, short.MaxValue);
+        }
+
+        return BuildLogRmsEnvelope(filtered, envelopeRateHz);
+    }
+
     public static double[] ResampleEnvelope(ReadOnlySpan<double> sourceEnvelope, double stretchFactor)
     {
         if (sourceEnvelope.IsEmpty)
@@ -300,10 +376,92 @@ public sealed class AutoSyncAnalyzer
         return resampled;
     }
 
-    private static (double Score, double MedianOffsetMs, List<AnchorSyncMatch> Anchors) ScoreHypothesis(
+    private static AutoSyncResult SelectBestCoarseResult(AutoSyncResult lowResult, AutoSyncResult fullResult)
+    {
+        double lowScore = ScoreResultQuality(lowResult);
+        double fullScore = ScoreResultQuality(fullResult);
+        return lowScore >= fullScore ? lowResult : fullResult;
+    }
+
+    private static double ScoreResultQuality(AutoSyncResult result)
+    {
+        if (result.Anchors.Count == 0) return 0.0;
+        double medOffset = result.RecommendedSync.OffsetMs;
+        double score = 0.0;
+        foreach (AnchorSyncMatch a in result.Anchors)
+        {
+            double diff = Math.Abs(a.MeasuredOffsetMsAtAnchor - medOffset);
+            score += Math.Max(0.0, a.ZScore) * (0.5 + a.NormalizedCorrelation) * Math.Exp(-diff / 700.0);
+        }
+
+        return score;
+    }
+
+    private static double RefineFineOffset200Hz(
+        IReadOnlyList<(double MasterStartSec, short[] Pcm)> masterAnchors,
+        short[] fullSecondaryPcm,
+        AutoSyncResult coarse,
+        double additionalDurationSec)
+    {
+        double stretch = coarse.RecommendedSync.StretchFactor;
+        double coarseOffsetMs = coarse.RecommendedSync.OffsetMs;
+        var fineOffsets = new List<double>();
+
+        foreach ((double masterStartSec, short[] masterPcm) in masterAnchors)
+        {
+            // Only refine anchors that agreed with the coarse consensus
+            AnchorSyncMatch? anchorMatch = coarse.Anchors.FirstOrDefault(a => Math.Abs(a.MasterTimeSeconds - masterStartSec) < 0.5);
+            if (anchorMatch is not null && Math.Abs(anchorMatch.MeasuredOffsetMsAtAnchor - coarseOffsetMs) > 1500.0)
+            {
+                continue;
+            }
+
+            double masterSnippetDur = masterPcm.Length / (double)AnalysisSampleRate;
+            double expectedSrcStart = (masterStartSec - (coarseOffsetMs / 1000.0)) / stretch;
+            double searchMarginSec = 2.0;
+            double srcWindowStart = Math.Max(0.0, expectedSrcStart - searchMarginSec);
+            double srcWindowEnd = Math.Min(additionalDurationSec, expectedSrcStart + (masterSnippetDur / stretch) + searchMarginSec);
+
+            int startSample = (int)Math.Floor(srcWindowStart * AnalysisSampleRate);
+            int endSample = Math.Min(fullSecondaryPcm.Length, (int)Math.Ceiling(srcWindowEnd * AnalysisSampleRate));
+            if (endSample - startSample < AnalysisSampleRate * 2)
+            {
+                continue;
+            }
+
+            double[] ref200 = BuildLowpassLogRmsEnvelope(masterPcm, EnvelopeRateHz, cutoffHz: 400.0);
+            double[] sec200 = BuildLowpassLogRmsEnvelope(fullSecondaryPcm.AsSpan(startSample, endSample - startSample), EnvelopeRateHz, cutoffHz: 400.0);
+            double[] secScaled = ResampleEnvelope(sec200, stretch);
+
+            if (secScaled.Length <= ref200.Length)
+            {
+                continue;
+            }
+
+            (int bestIdx, double ncc, double z) = FastFft.FindBestNormalizedMatch(ref200, secScaled);
+            if (z >= 2.0 && ncc >= 0.15)
+            {
+                double matchedSrcSec = (startSample / (double)AnalysisSampleRate) + ((bestIdx / (double)EnvelopeRateHz) / stretch);
+                double fineOffsetMs = (masterStartSec - (matchedSrcSec * stretch)) * 1000.0;
+                fineOffsets.Add(fineOffsetMs);
+            }
+        }
+
+        if (fineOffsets.Count == 0)
+        {
+            return coarseOffsetMs;
+        }
+
+        fineOffsets.Sort();
+        return fineOffsets[fineOffsets.Count / 2];
+    }
+
+    private static (double Score, double ConsensusOffsetMs, List<AnchorSyncMatch> Anchors) ScoreHypothesis(
         IReadOnlyList<(double MasterStartSec, double[] Envelope)> masterEnvelopes,
         IReadOnlyList<(double SearchStartSec, double[] Envelope)> secondaryEnvelopes,
-        double stretch)
+        double stretch,
+        int envelopeRateHz,
+        double consistencyToleranceMs)
     {
         var anchors = new List<AnchorSyncMatch>(masterEnvelopes.Count);
         var offsets = new List<double>(masterEnvelopes.Count);
@@ -325,7 +483,7 @@ public sealed class AutoSyncAnalyzer
 
             (int bestIdx, double ncc, double zScore) = FastFft.FindBestNormalizedMatch(refEnv, scaledSecEnv);
 
-            double matchedScaledSec = bestIdx / (double)EnvelopeRateHz;
+            double matchedScaledSec = bestIdx / (double)envelopeRateHz;
             double matchedSourceSec = searchStartSec + (matchedScaledSec / stretch);
             double impliedOffsetMs = (masterStartSec - (matchedSourceSec * stretch)) * 1000.0;
 
@@ -343,34 +501,43 @@ public sealed class AutoSyncAnalyzer
             return (double.NegativeInfinity, 0.0, anchors);
         }
 
-        offsets.Sort();
-        double medianOffsetMs = offsets[offsets.Count / 2];
+        // Find consensus offset that maximizes weighted agreement across all anchors (robust against 1-2 outlier cuts)
+        double bestConsensusScore = double.NegativeInfinity;
+        double consensusOffsetMs = offsets[0];
 
-        // Score rewards high Z-scores AND tight offset agreement across all anchor points
-        double consistencyScore = 0.0;
-        foreach (AnchorSyncMatch anchor in anchors)
+        foreach (double candidateOffset in offsets)
         {
-            double errorMs = Math.Abs(anchor.MeasuredOffsetMsAtAnchor - medianOffsetMs);
-            double agreementWeight = Math.Exp(-errorMs / 250.0);
-            consistencyScore += Math.Max(0.0, anchor.ZScore) * agreementWeight;
+            double score = 0.0;
+            foreach (AnchorSyncMatch anchor in anchors)
+            {
+                double errorMs = Math.Abs(anchor.MeasuredOffsetMsAtAnchor - candidateOffset);
+                double agreementWeight = Math.Exp(-errorMs / consistencyToleranceMs);
+                score += Math.Max(0.0, anchor.ZScore) * (0.4 + anchor.NormalizedCorrelation) * agreementWeight;
+            }
+
+            if (score > bestConsensusScore)
+            {
+                bestConsensusScore = score;
+                consensusOffsetMs = candidateOffset;
+            }
         }
 
-        return (consistencyScore, medianOffsetMs, anchors);
+        return (bestConsensusScore, consensusOffsetMs, anchors);
     }
 
     private static (double OffsetMs, double Stretch) RefineLinearFit(
         IReadOnlyList<AnchorSyncMatch> anchors,
-        double medianOffsetMs,
-        double baseStretch)
+        double consensusOffsetMs,
+        double baseStretch,
+        double toleranceMs)
     {
-        // Filter outliers (> 400ms away from median offset at baseStretch)
         List<AnchorSyncMatch> inliers = anchors
-            .Where(a => Math.Abs(a.MeasuredOffsetMsAtAnchor - medianOffsetMs) <= 400.0)
+            .Where(a => Math.Abs(a.MeasuredOffsetMsAtAnchor - consensusOffsetMs) <= toleranceMs)
             .ToList();
 
         if (inliers.Count < 2)
         {
-            return (medianOffsetMs, baseStretch);
+            return (consensusOffsetMs, baseStretch);
         }
 
         double meanX = inliers.Average(a => a.MatchedSourceTimeSeconds);
@@ -388,7 +555,7 @@ public sealed class AutoSyncAnalyzer
 
         if (den <= 1e-6)
         {
-            return (medianOffsetMs, baseStretch);
+            return (consensusOffsetMs, baseStretch);
         }
 
         double slope = num / den;
@@ -397,7 +564,7 @@ public sealed class AutoSyncAnalyzer
     }
 
     private static List<double> BuildCandidateStretchFactors(
-        MediaTrack primaryAudio,
+        MediaSource primarySource,
         MediaSource additionalSource,
         double masterDurationSec,
         double additionalDurationSec)
@@ -414,7 +581,7 @@ public sealed class AutoSyncAnalyzer
         };
 
         double? secFps = additionalSource.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Video)?.FrameRate;
-        double? primFps = primaryAudio.FrameRate; // usually null on audio, check duration ratio too
+        double? primFps = primarySource.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Video)?.FrameRate;
         if (secFps is > 0 && primFps is > 0)
         {
             candidates.Add(SyncMath.FromFpsConversion(secFps.Value, primFps.Value));
@@ -429,7 +596,6 @@ public sealed class AutoSyncAnalyzer
             }
         }
 
-        // Deduplicate near-identical ratios
         var distinct = new List<double>();
         foreach (double c in candidates)
         {
@@ -457,7 +623,7 @@ public sealed class AutoSyncAnalyzer
 
         foreach (double std in standards)
         {
-            if (Math.Abs(stretch - std) < 0.00035)
+            if (Math.Abs(stretch - std) < 0.0004)
             {
                 return std;
             }

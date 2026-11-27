@@ -96,4 +96,30 @@ public sealed class AudioWaveformExtractorTests
             }
         }
     }
+
+    [Fact]
+    public void SliceFromCache_MapsOffsetStretchAndZoomWithoutReextraction()
+    {
+        // 60 seconds cached at 100 Hz with a single impulse at source t = 20.0s
+        const int peaksPerSec = 100;
+        var rawPeaks = new float[60 * peaksPerSec];
+        rawPeaks[20 * peaksPerSec] = 0.9f;
+
+        var cache = new WaveformSourceCache("test.mkv", 0, 0.0, 60.0, peaksPerSec, rawPeaks);
+        var sync = new SyncSettings(OffsetMs: 1000.0, StretchFactor: 1.5); // T_master = 20*1.5 + 1 = 31.0s
+
+        Assert.True(cache.CoversMasterWindow(TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(40), sync));
+        Assert.False(cache.CoversMasterWindow(TimeSpan.FromSeconds(80), TimeSpan.FromSeconds(100), sync));
+
+        // 10s view centered at 31s: [26s .. 36s] -> impulse sits right in the middle (bucket 50 of 100)
+        WaveformEnvelope sliced10s = AudioWaveformExtractor.SliceFromCache(
+            cache,
+            sync,
+            TimeSpan.FromSeconds(26),
+            TimeSpan.FromSeconds(36),
+            bucketCount: 100);
+
+        Assert.Equal(1.0f, sliced10s.Peaks[50], precision: 3);
+        Assert.Equal(0.0f, sliced10s.Peaks[10], precision: 3);
+    }
 }

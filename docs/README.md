@@ -22,14 +22,14 @@
 
 ## Aktueller Stand (Snapshot)
 
-- **Aktuelle Phase**: **M6 abgeschlossen** (Playback-Feinschliff mit `-1s`/`+1s` & Erhalt des Pause-Zustands, Live-Wellenform-Update beim Abspielen, Mehrpunkt-FFT-Kreuzkorrelation `AutoSyncAnalyzer` sowie Cross-Platform-Packaging-Doku).
+- **Aktuelle Phase**: **M6 abgeschlossen** (Playback-Feinschliff mit `-1s`/`+1s` & Erhalt des Pause-Zustands, flüssig mitlaufende 30-Hz-Wellenform mit Zoom-Auswahl `10 s`–`2 min`, 2-stufige Mehrpunkt-FFT-Kreuzkorrelation `AutoSyncAnalyzer` sowie Cross-Platform-Packaging-Doku).
 - **Nächster Meilenstein**: **M7 — Batch-Workflow & Export-Queue (`planned`)**
 - **Verifizierte Umgebung**:
   - `.NET SDK`: `10.0.401`
   - `ffmpeg` & `ffprobe`: `9.0.1` im `PATH` vorhanden (inkl. `librubberband` und `libass`)
   - `libmpv`: unter Windows via NuGet-Paket `Endpne.LibMPV.Windows 0.41.0` (`libmpv/win-x64/libmpv-2.dll`, Ladetest erfolgreich); unter Linux/macOS über System-`libmpv` (`libmpv.so.2` / `libmpv.2.dylib`)
 - **Code-Status**:
-  - `AutoDubber.slnx` mit `AutoDubber.Core`, `AutoDubber.Desktop` (Avalonia `11.3.23`, `CommunityToolkit.Mvvm` `8.4.2`) und `AutoDubber.Core.Tests` (`31/31` Tests bestanden).
+  - `AutoDubber.slnx` mit `AutoDubber.Core`, `AutoDubber.Desktop` (Avalonia `11.3.23`, `CommunityToolkit.Mvvm` `8.4.2`) und `AutoDubber.Core.Tests` (`32/32` Tests bestanden).
 
 ---
 

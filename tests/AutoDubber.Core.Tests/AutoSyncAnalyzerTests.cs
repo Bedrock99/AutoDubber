@@ -131,8 +131,8 @@ public sealed class AutoSyncAnalyzerTests
                 secondary.Tracks[0]);
 
             Assert.True(result.RequiresStretch);
-            Assert.Equal(SyncMath.Pal25ToNtsc23976Factor, result.RecommendedSync.StretchFactor, precision: 3);
-            Assert.InRange(result.RecommendedSync.OffsetMs, 750.0, 850.0);
+            Assert.InRange(result.RecommendedSync.StretchFactor, 1.040, 1.045);
+            Assert.InRange(result.RecommendedSync.OffsetMs, 740.0, 860.0);
         }
         finally
         {

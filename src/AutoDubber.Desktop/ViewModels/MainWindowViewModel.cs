@@ -19,15 +19,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private readonly PreviewCoordinator _previewCoordinator = new();
     private readonly Action<Action> _dispatchToUi;
     private readonly StringBuilder _logBuffer = new();
+    private readonly DispatcherTimer? _waveformScrollTimer;
 
     private DubProject _project = new();
     private LibMpvPlayer? _player;
     private CancellationTokenSource? _exportCts;
     private CancellationTokenSource? _waveformCts;
+    private WaveformSourceCache? _primaryWaveformCache;
+    private WaveformSourceCache? _secondaryWaveformCache;
     private TimeSpan _currentMasterPosition = TimeSpan.Zero;
     private TimeSpan _previewBaseSeek = TimeSpan.Zero;
-    private TimeSpan _lastWaveformCenter = TimeSpan.MinValue;
-    private int _waveformUpdateInFlight;
+    private DateTime _lastPositionTimestampUtc = DateTime.UtcNow;
+    private int _waveformPrefetchInFlight;
     private bool _suppressPlayerTrackSync;
     private bool _isTimelineDragging;
     private bool _disposed;
@@ -37,6 +40,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         _dispatchToUi = dispatchToUi ?? (action => Dispatcher.UIThread.Post(action));
         _previewCoordinator.SessionStarted += OnPreviewSessionStarted;
         _previewCoordinator.SessionFailed += OnPreviewSessionFailed;
+
+        if (dispatchToUi is null)
+        {
+            _waveformScrollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+            _waveformScrollTimer.Tick += (_, _) => OnWaveformScrollTick();
+        }
     }
 
     public ObservableCollection<AdditionalSourceViewModel> AdditionalSources { get; } = [];
@@ -46,6 +55,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     public IReadOnlyList<string> AvailableAudioCodecs { get; } = ["aac", "eac3", "ac3", "flac", "libopus"];
     public IReadOnlyList<int> AvailableAudioBitrates { get; } = [192, 256, 320, 448, 640];
+    public IReadOnlyList<WaveformSpanOption> AvailableWaveformSpans { get; } =
+    [
+        new(10.0, "10 s (±5 s)"),
+        new(30.0, "30 s (±15 s)"),
+        new(60.0, "1 min (±30 s)"),
+        new(120.0, "2 min (±1 min)")
+    ];
 
     [ObservableProperty]
     private bool _hasPrimarySource;
@@ -89,6 +105,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     partial void OnIsPlayingChanged(bool value)
     {
         PlayPauseText = value ? "Pause" : "Play";
+        _lastPositionTimestampUtc = DateTime.UtcNow;
+        UpdateWaveformTimerState();
     }
 
     [ObservableProperty]
@@ -143,6 +161,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private bool _showWaveform = true;
 
     [ObservableProperty]
+    private WaveformSpanOption _selectedWaveformSpan = new(10.0, "10 s (±5 s)");
+
+    [ObservableProperty]
     private float[]? _primaryWaveformPeaks;
 
     [ObservableProperty]
@@ -158,15 +179,26 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     partial void OnShowWaveformChanged(bool value)
     {
+        UpdateWaveformTimerState();
         if (value)
         {
             _ = RefreshWaveformAsync();
         }
     }
 
+    partial void OnSelectedWaveformSpanChanged(WaveformSpanOption value)
+    {
+        if (ShowWaveform)
+        {
+            RenderWaveformFromCaches(_currentMasterPosition);
+            _ = RefreshWaveformAsync(_currentMasterPosition);
+        }
+    }
+
     partial void OnSelectedAdditionalSourceChanged(AdditionalSourceViewModel? value)
     {
         HasSelectedAdditionalSource = value is not null;
+        _secondaryWaveformCache = null;
         if (value is null) return;
 
         if (ShowWaveform)
@@ -207,6 +239,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             if (_disposed || _isTimelineDragging) return;
             TimeSpan master = _previewBaseSeek + pos;
             _currentMasterPosition = master;
+            _lastPositionTimestampUtc = DateTime.UtcNow;
             _dispatchToUi(() =>
             {
                 CurrentTimeText = FormatTime(master);
@@ -215,13 +248,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                     TimelineValue = Math.Clamp(master.TotalSeconds, 0, TimelineMaximum);
                 }
             });
-
-            if (ShowWaveform && IsPlaying &&
-                Math.Abs((master - _lastWaveformCenter).TotalSeconds) >= 0.9 &&
-                Interlocked.CompareExchange(ref _waveformUpdateInFlight, 1, 0) == 0)
-            {
-                _ = RefreshWaveformFromPlaybackTickAsync(master);
-            }
         };
 
         player.FileLoaded += () =>
@@ -267,6 +293,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             MediaSource source = await inspector.InspectAsync(filePath, isPrimary: true);
 
             _project.SetPrimarySource(source);
+            _primaryWaveformCache = null;
             ApplyPrimaryMetadataToUi(source);
 
             if (string.IsNullOrWhiteSpace(OutputMkvPath))
@@ -638,6 +665,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 await ProjectSerializer.LoadFromFileAsync(filePath);
 
             _project = loaded;
+            _primaryWaveformCache = null;
+            _secondaryWaveformCache = null;
             SelectedAudioCodec = AvailableAudioCodecs.Contains(audioOpts.Codec) ? audioOpts.Codec : "aac";
             SelectedAudioBitrateKbps = audioOpts.BitrateKbps;
             CopyChapters = copyChapters;
@@ -741,7 +770,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         RequestDebouncedPreviewReload();
         if (ShowWaveform)
         {
-            _ = RefreshWaveformAsync();
+            RenderWaveformFromCaches(_currentMasterPosition);
+            _ = RefreshWaveformAsync(_currentMasterPosition);
         }
     }
 
@@ -823,10 +853,97 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         return right is null ? null : new PreviewCompareOptions(left.Id, right.Id);
     }
 
+    private void UpdateWaveformTimerState()
+    {
+        if (_waveformScrollTimer is null) return;
+        bool shouldRun = IsPlaying && ShowWaveform && !_disposed;
+        if (shouldRun && !_waveformScrollTimer.IsEnabled)
+        {
+            _waveformScrollTimer.Start();
+        }
+        else if (!shouldRun && _waveformScrollTimer.IsEnabled)
+        {
+            _waveformScrollTimer.Stop();
+        }
+    }
+
+    private void OnWaveformScrollTick()
+    {
+        if (_disposed || !IsPlaying || !ShowWaveform || _project.PrimarySource is null)
+        {
+            return;
+        }
+
+        double deltaSec = Math.Clamp((DateTime.UtcNow - _lastPositionTimestampUtc).TotalSeconds, 0.0, 0.25);
+        TimeSpan smoothMaster = _currentMasterPosition + TimeSpan.FromSeconds(deltaSec);
+        RenderWaveformFromCaches(smoothMaster);
+
+        // Background-prefetch next buffer segment smoothly before playhead leaves cache
+        if (NeedsWaveformPrefetch(smoothMaster) &&
+            Interlocked.CompareExchange(ref _waveformPrefetchInFlight, 1, 0) == 0)
+        {
+            _ = PrefetchWaveformForPlaybackAsync(smoothMaster);
+        }
+    }
+
+    private bool NeedsWaveformPrefetch(TimeSpan center)
+    {
+        if (_project.PrimarySource is null) return false;
+        double halfSpan = SelectedWaveformSpan.TotalSeconds * 0.5;
+        TimeSpan winStart = center - TimeSpan.FromSeconds(halfSpan);
+        TimeSpan winEnd = center + TimeSpan.FromSeconds(halfSpan);
+        double lookaheadMargin = Math.Max(4.0, halfSpan * 0.5);
+
+        MediaTrack? primaryAudio = _project.PrimarySource.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Audio);
+        if (primaryAudio is not null &&
+            (_primaryWaveformCache is null ||
+             _primaryWaveformCache.FilePath != _project.PrimarySource.FilePath ||
+             !_primaryWaveformCache.CoversMasterWindow(winStart, winEnd, SyncSettings.Identity, lookaheadMargin)))
+        {
+            return true;
+        }
+
+        AdditionalMediaSource? additional = SelectedAdditionalSource?.Model ?? _project.AdditionalSources.FirstOrDefault();
+        MediaTrack? additionalAudio = additional?.Source.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Audio);
+        if (additional is not null && additionalAudio is not null &&
+            (_secondaryWaveformCache is null ||
+             _secondaryWaveformCache.FilePath != additional.Source.FilePath ||
+             !_secondaryWaveformCache.CoversMasterWindow(winStart, winEnd, additional.Sync, lookaheadMargin)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private void RenderWaveformFromCaches(TimeSpan center)
+    {
+        double halfSpan = SelectedWaveformSpan.TotalSeconds * 0.5;
+        TimeSpan winStart = center - TimeSpan.FromSeconds(halfSpan);
+        TimeSpan winEnd = center + TimeSpan.FromSeconds(halfSpan);
+
+        AdditionalMediaSource? additional = SelectedAdditionalSource?.Model ?? _project.AdditionalSources.FirstOrDefault();
+        SyncSettings secSync = additional?.Sync ?? SyncSettings.Identity;
+
+        WaveformEnvelope primaryEnv = AudioWaveformExtractor.SliceFromCache(_primaryWaveformCache, SyncSettings.Identity, winStart, winEnd, 280);
+        WaveformEnvelope secondaryEnv = AudioWaveformExtractor.SliceFromCache(_secondaryWaveformCache, secSync, winStart, winEnd, 280);
+
+        PrimaryWaveformPeaks = primaryEnv.Peaks;
+        SecondaryWaveformPeaks = secondaryEnv.Peaks;
+        WaveformStatusText = $"Wellenform ({SelectedWaveformSpan.Label} um {FormatTime(center)}) · Oben: Haupt · Unten: Zusatz";
+    }
+
     public async Task RefreshWaveformAsync(TimeSpan? centerOverride = null)
     {
         if (!ShowWaveform || _project.PrimarySource is null)
         {
+            return;
+        }
+
+        TimeSpan center = centerOverride ?? _currentMasterPosition;
+        if (!NeedsWaveformPrefetch(center))
+        {
+            _dispatchToUi(() => RenderWaveformFromCaches(center));
             return;
         }
 
@@ -835,26 +952,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         prev?.Dispose();
         CancellationToken ct = _waveformCts!.Token;
 
-        TimeSpan center = centerOverride ?? _currentMasterPosition;
-        _lastWaveformCenter = center;
-        await ExtractAndApplyWaveformAsync(center, ct).ConfigureAwait(false);
+        await ExtractWaveformCachesAsync(center, ct).ConfigureAwait(false);
     }
 
-    private async Task RefreshWaveformFromPlaybackTickAsync(TimeSpan center)
+    private async Task PrefetchWaveformForPlaybackAsync(TimeSpan center)
     {
         try
         {
-            _lastWaveformCenter = center;
             CancellationToken ct = _waveformCts?.Token ?? CancellationToken.None;
-            await ExtractAndApplyWaveformAsync(center, ct).ConfigureAwait(false);
+            await ExtractWaveformCachesAsync(center, ct).ConfigureAwait(false);
         }
         finally
         {
-            Interlocked.Exchange(ref _waveformUpdateInFlight, 0);
+            Interlocked.Exchange(ref _waveformPrefetchInFlight, 0);
         }
     }
 
-    private async Task ExtractAndApplyWaveformAsync(TimeSpan center, CancellationToken ct)
+    private async Task ExtractWaveformCachesAsync(TimeSpan center, CancellationToken ct)
     {
         if (!ShowWaveform || _project.PrimarySource is null)
         {
@@ -870,37 +984,44 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             return;
         }
 
-        var halfWindow = TimeSpan.FromSeconds(5);
+        double spanSec = SelectedWaveformSpan.TotalSeconds;
+        double bufferHalfSpanSec = Math.Max(35.0, spanSec * 1.25);
 
         try
         {
             var extractor = new AudioWaveformExtractor();
-            Task<WaveformEnvelope?> primaryTask = primaryAudio is not null
-                ? extractor.ExtractWindowAsync(_project.PrimarySource, primaryAudio, SyncSettings.Identity, center, halfWindow, 260, ct)
-                    .ContinueWith<WaveformEnvelope?>(t => t.Result, ct, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default)
-                : Task.FromResult<WaveformEnvelope?>(null);
 
-            Task<WaveformEnvelope?> secondaryTask = additional is not null && additionalAudio is not null
-                ? extractor.ExtractWindowAsync(additional.Source, additionalAudio, additional.Sync, center, halfWindow, 260, ct)
-                    .ContinueWith<WaveformEnvelope?>(t => t.Result, ct, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default)
-                : Task.FromResult<WaveformEnvelope?>(null);
+            Task<WaveformSourceCache?> primaryTask = primaryAudio is not null
+                ? extractor.ExtractSourceCacheAsync(_project.PrimarySource, primaryAudio, center.TotalSeconds, bufferHalfSpanSec, ct)
+                    .ContinueWith<WaveformSourceCache?>(t => t.Result, ct, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default)
+                : Task.FromResult<WaveformSourceCache?>(null);
 
-            WaveformEnvelope?[] results = await Task.WhenAll(primaryTask, secondaryTask).ConfigureAwait(false);
+            double secCenter = additional is not null
+                ? Math.Max(0.0, SyncMath.ToSourceTime(center, additional.Sync).TotalSeconds)
+                : 0.0;
+            double secBufferHalf = additional is not null
+                ? bufferHalfSpanSec / additional.Sync.StretchFactor
+                : bufferHalfSpanSec;
+
+            Task<WaveformSourceCache?> secondaryTask = additional is not null && additionalAudio is not null
+                ? extractor.ExtractSourceCacheAsync(additional.Source, additionalAudio, secCenter, secBufferHalf, ct)
+                    .ContinueWith<WaveformSourceCache?>(t => t.Result, ct, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default)
+                : Task.FromResult<WaveformSourceCache?>(null);
+
+            WaveformSourceCache?[] results = await Task.WhenAll(primaryTask, secondaryTask).ConfigureAwait(false);
             if (ct.IsCancellationRequested)
             {
                 return;
             }
 
-            _dispatchToUi(() =>
-            {
-                PrimaryWaveformPeaks = results[0]?.Peaks;
-                SecondaryWaveformPeaks = results[1]?.Peaks;
-                WaveformStatusText = $"Wellenform (±5s um {FormatTime(center)}) · Oben: Haupt (Blau) · Unten: Zusatz (Orange)";
-            });
+            if (results[0] is not null) _primaryWaveformCache = results[0];
+            if (results[1] is not null) _secondaryWaveformCache = results[1];
+
+            _dispatchToUi(() => RenderWaveformFromCaches(_currentMasterPosition));
         }
         catch (OperationCanceledException)
         {
-            // Superseded by newer position/sync change.
+            // Superseded by newer seek/change.
         }
         catch (Exception ex)
         {
@@ -914,6 +1035,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         {
             _previewBaseSeek = session.StartTime;
             _currentMasterPosition = session.StartTime;
+            _lastPositionTimestampUtc = DateTime.UtcNow;
             CurrentTimeText = FormatTime(session.StartTime);
             TimelineValue = Math.Clamp(session.StartTime.TotalSeconds, 0, TimelineMaximum);
 
@@ -1038,9 +1160,15 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     {
         if (_disposed) return;
         _disposed = true;
+        _waveformScrollTimer?.Stop();
         _exportCts?.Cancel();
         _waveformCts?.Cancel();
         _waveformCts?.Dispose();
         await _previewCoordinator.DisposeAsync().ConfigureAwait(false);
     }
+}
+
+public sealed record WaveformSpanOption(double TotalSeconds, string Label)
+{
+    public override string ToString() => Label;
 }

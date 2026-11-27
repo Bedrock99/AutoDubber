@@ -104,15 +104,16 @@ Letzte Aktualisierung: **2026-11-27**
   1. **Playback-Feinschliff**:
      - Erhalt des Play/Pause-Zustands (`IsPlaying` / `LoadUrl(..., startPaused: !IsPlaying)`): Beim Spulen (`-1s`, `+1s`, `±1 Fr`, Timeline) sowie beim Ändern von Delay/Stretch/Spuren läuft die Wiedergabe nicht mehr ungewollt los, wenn der Player pausiert ist.
      - Direkte `-1s`- und `+1s`-Buttons in der Transportleiste ergänzt.
-  2. **Live-Wellenform beim Abspielen**: Kontinuierliches Nachführen der `±5 s`-Wellenform während laufender Wiedergabe (~0,9 s Intervall, ohne überlappende FFmpeg-Aufrufe).
-  3. **Mehrpunkt-FFT-Kreuzkorrelation (`AutoSyncAnalyzer` + `FastFft`)**:
-     - Extrahiert über den gemeinsamen `FfmpegPcmReader` kurze 8-kHz-Mono-PCM-Fenster an 3–4 Ankerpunkten (z. B. 10 %, 35 %, 65 %, 90 %), bildet 200-Hz-Onset/RMS-Hüllkurven (sprachunabhängige Korrelation über Kadenz, Musik & Effekte) und testet Hypothesen (1,0 sowie Standard-FPS-Verhältnisse wie `25 ↔ 23,976` + lineare Regression).
+  2. **Flüssig mitlaufende Live-Wellenform & Zoom**: `WaveformSourceCache` (100 Hz) + 30-Hz-UI-Scroll-Timer mit Hintergrund-Prefetching und wählbarer Fenstergröße (`10 s`, `30 s`, `1 min`, `2 min`); Offset-/Stretch-/Zoom-Änderungen werden direkt aus dem Cache verzögerungsfrei dargestellt.
+  3. **2-stufige Mehrpunkt-FFT-Kreuzkorrelation (`AutoSyncAnalyzer` + `FastFft`)**:
+     - Stufe 1 scannt die komplette Zusatzspur bei 25 Hz (40 ms) über 250-Hz-Tiefpass- und Fullband-Log-RMS-Hüllkurven an bis zu 5 Ankerpunkten (robust gegen abweichende Sprachen, Schnitte und große Intros).
+     - Stufe 2 verfeinert den Konsens-Offset lokal bei 200 Hz (5 ms Genauigkeit); u. a. verifiziert an `Sample.Series S01E01` (~95 % Konfidenz).
      - UI-Button `Auto-Sync (FFT)` mit Fortschritts- & Konfidenz-Anzeige direkt im Sync-Panel.
   4. **Cross-Platform-Packaging-Doku**: Publish- und Laufzeit-Anleitung für Windows, Linux und macOS in [`README.md`](../README.md) ergänzt.
-  5. **Tests**: `AutoSyncAnalyzerTests` (FFT-Lag-Test, 45-Minuten-Drift-Simulation, echter FFmpeg-PAL-NTSC-Integrationstest).
+  5. **Tests**: `AutoSyncAnalyzerTests` & `AudioWaveformExtractorTests` (inkl. Cache-Slicing, FFT-Lag-Test, 45-Minuten-Drift-Simulation und FFmpeg-PAL-NTSC-Integrationstest).
 - **Verifiziert**:
   - `dotnet build` mit `0` Warnungen und `0` Fehlern.
-  - `dotnet test` mit `31/31` bestandenen Tests.
+  - `dotnet test` mit `32/32` bestandenen Tests.
 
 ---
 
