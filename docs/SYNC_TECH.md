@@ -65,7 +65,7 @@ Wenn du auf **„Auto-Sync starten“** klickst, laufen (je nach Auswahl) bis zu
 
 ### Stufe 2: Stimmentfernung vor dem FFT
 
-Warum überhaupt Stimmen entfernen? Bei einer Synchronfassung sprechen deutsche und englische Sprecher oft **40–150 ms unterschiedlich schnell** (Atmen, Satzbau). **Musik, Schritte, Türen, Lacher und Umgebungsgeräusche (M&E)** stammen dagegen aus derselben internationalen Mischung und liegen oft auf **1–5 ms exakt gleich**.
+Bei synchronisierten Fassungen weichen Sprechpausen, Satzbau und Atemgeräusche der Stimmen oft leicht vom Original ab, während **Musik, Schritte, Türen, Effekte und Umgebungsgeräusche (M&E)** in beiden Sprachfassungen aus derselben internationalen Mischung stammen und zeitlich deckungsgleich sind. Durch Unterdrückung der Dialoge korreliert Stufe 3 gezielt auf diesem stabilen M&E-Bett.
 
 | Einstellung | Technik | Stärken / Grenzen |
 | :--- | :--- | :--- |
@@ -85,7 +85,7 @@ Warum überhaupt Stimmen entfernen? Bei einer Synchronfassung sprechen deutsche 
 
 ### Stufe 3: FFT-Kreuzkorrelation & Schnitt-Erkennung (`AutoSyncAnalyzer`)
 
-Warum keine 100-ms-Fenster? In 100 ms passt kaum eine halbe Silbe — die Korrelation produziert nur Zufallstreffer. Stattdessen vergleicht AutoDubber **20-s- bzw. 30-s-Fenster** über ihre **Log-RMS-Lautstärke-Hüllkurven** (jeweils 250-Hz-Tiefpass für Bass/Musik-Puls + Vollband) im Frequenzraum mittels **normalisierter Kreuzkorrelation (NCC) + Z-Score**:
+AutoDubber vergleicht je nach Modus **20-s-Rasterfenster** (`Ultra`/`Deep`) bzw. **36-s-Ankerfenster** (`Standard` ab `>= 180 s` Gesamtdauer) über ihre **Log-RMS-Lautstärke-Hüllkurven** (parallel als **250-Hz-Tiefpass** für Bass-/Musik-Pulse und als **Vollband-Hüllkurve**) mittels **normalisierter Kreuzkorrelation (NCC) + Z-Score** im Frequenzraum (`25 Hz` für Tempo/Grobsuche, danach `200 Hz` bzw. `500 Hz` mit Parabel-Sub-Sample-Interpolation für die Feinjustierung):
 
 $$\text{NCC}(k) = \frac{\sum r_i \cdot s_{i+k}}{\sqrt{E_r \cdot E_s(k)}}$$
 

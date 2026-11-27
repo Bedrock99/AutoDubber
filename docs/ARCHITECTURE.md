@@ -109,7 +109,8 @@ AutoDubber.slnx
 │   └── AutoDubber.Desktop/           # Avalonia UI 11.3.23 (.NET 10, Win/macOS/Linux)
 │       ├── Player/                   # LibMpvLibrary (Cross-Platform Loader), LibMpvPlayer
 │       ├── ViewModels/               # MainWindowViewModel, AdditionalSourceViewModel, OutputTrackViewModel, BatchQueueViewModel
-│       └── Views/                    # MainWindow (Einzel-Editor & Batch & Queue), MpvVideoView (NativeControlHost), WaveformCompareView
+│       ├── Views/                    # MpvVideoView (NativeControlHost), WaveformCompareView
+│       └── MainWindow.axaml(.cs)     # Hauptfenster (Einzel-Editor & Batch & Queue)
 └── tests/
     └── AutoDubber.Core.Tests/        # xUnit-Tests (FFprobeInspector, SyncMath, AudioWaveformExtractor, AutoSyncAnalyzer, BatchWorkflowTests, Subtitles, PipelineCompiler, MkvExporter, PreviewStreamSession, ProjectSerializer)
 ```

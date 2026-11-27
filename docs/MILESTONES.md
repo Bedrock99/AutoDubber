@@ -11,7 +11,7 @@ Letzte Aktualisierung: **2026-11-27**
 | **M4** | Avalonia Desktop-UI, Drag & Drop & Sync-Werkzeuge | `done` |
 | **M5** | Erweiterte Sync-Hilfen (A/B Stereo-Compare & Wellenform) | `done` |
 | **M6** | Feinschliff, Playback-UX, Mehrpunkt-FFT-Auto-Sync & Packaging | `done` |
-| **M7** | Batch-Workflow & Export-Queue | `planned` |
+| **M7** | Batch-Workflow & Export-Queue | `done` |
 
 ---
 
