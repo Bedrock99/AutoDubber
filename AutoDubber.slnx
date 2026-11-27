@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AutoDubber.Core/AutoDubber.Core.csproj" />
+    <Project Path="src/AutoDubber.Desktop/AutoDubber.Desktop.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AutoDubber.Core.Tests/AutoDubber.Core.Tests.csproj" />
+  </Folder>
+</Solution>

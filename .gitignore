@@ -1,0 +1,32 @@
+# .NET build artifacts
+bin/
+obj/
+out/
+publish/
+*.user
+*.suo
+*.cache
+.vs/
+.vscode/
+.idea/
+TestResults/
+*.trx
+*.coverage
+
+# Local test media & generated exports (never commit large video files)
+files/
+*.mkv
+*.mp4
+*.avi
+*.mov
+*.mka
+*.ac3
+*.eac3
+*.dts
+*.srt
+*.ass
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

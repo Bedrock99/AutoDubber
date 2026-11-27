@@ -1,0 +1,106 @@
+# Architektur — AutoDubber
+
+## 1. Technologie-Stack
+
+| Schicht | Auswahl | Begründung / Details |
+| :--- | :--- | :--- |
+| **Plattform** | **.NET 10** (`net10.0`) | Cross-Platform-Runtime für Windows, Linux und macOS. |
+| **Desktop-UI** | **Avalonia UI** (MVVM mit `CommunityToolkit.Mvvm`) | Echtes Cross-Platform-UI (inkl. Linux), natives Drag & Drop, Einbettung nativer Player-Oberflächen. |
+| **Analyse & Muxing** | **`ffprobe` & `ffmpeg`** (via `PATH`) | Stream-Analyse als JSON, Audio-Filtergraph, Stream-Copy für Video, MKV-Muxing. |
+| **Live-Vorschau** | **`libmpv`** | FFmpeg-basierter Player; liest Matroska-Streams direkt aus einer Pipe (`stdout`), unterstützt Multi-Audio-Wechsel sowie SRT/ASS/PGS/VobSub-Untertitel. |
+| **Zielcontainer** | **MKV (Matroska)** | Unterstützt praktisch alle Video-, Audio- (AAC, AC3, E-AC3, DTS, TrueHD, FLAC) und Untertitelformate (SRT, ASS, PGS, VobSub) ohne Container-Einschränkungen. |
+
+---
+
+## 2. Leitprinzip: „Single Pipeline“ für Vorschau & Endvideo
+
+Um Abweichungen zwischen Live-Vorschau und fertigem Endvideo auszuschließen, existiert **ein einziger Compiler (`MediaPipelineCompiler`)**:
+
+```text
+  DubProject (Hauptdatei, Zusatzdateien, ausgewählte Spuren, Offset & Stretch)
+                                   │
+                                   ▼
+                     MediaPipelineCompiler.Compile()
+                                   │
+                                   ▼
+                         PipelineSpec (Bauplan)
+                    ┌──────────────┴──────────────┐
+                    │                             │
+                    ▼                             ▼
+           PreviewRunner                    MkvExportRunner
+   • Input-Seek (-ss pro Quelle)          • Vollständige Laufzeit
+   • Output: -f matroska pipe:1           • Output: <ziel>.mkv
+   • Einspeisung direkt in libmpv         • Fortschritt via -progress
+```
+
+### Garantierte Parität zwischen Preview und Export
+1. **Identische Spurauswahl**: Nur Spuren, die im `DubProject` als *aktiv für das Endvideo* markiert sind, werden in die `PipelineSpec` aufgenommen. Dadurch sieht und hört man in `libmpv` exakt dieselben Spuren in derselben Reihenfolge.
+2. **Identischer Filtergraph**: Audio-Transformationen (Offset, Strecken/Stauchen) und Untertitel-Transformationen werden in derselben `PipelineSpec` erzeugt.
+3. **Verlustfreies Video**: Das Master-Video der Hauptdatei wird sowohl in der Vorschau als auch beim Export per `-c:v copy` (Stream-Copy) ohne Qualitätsverlust und mit minimaler CPU-Last durchgereicht.
+4. **Ausnahme (explizit markierte Preview-Helfer)**: Optionale reine Analyse-Modi wie der *A/B Stereo-Compare* (M5: Links = Haupt-Audio, Rechts = Zusatz-Audio) werden als expliziter Preview-Diagnose-Modus markiert und niemals in den MKV-Export übernommen.
+
+---
+
+## 3. Sync-Mathematik (Offset, Strecken/Stauchen & Seeking)
+
+### 3.1 Zeitabbildung auf die Master-Timeline
+Für jede Zusatzdatei bzw. Spur beschreibt $(t_{\text{src}} \mapsto T)$ die Umrechnung von Quellzeit $t_{\text{src}}$ auf die Zeitachse des Hauptvideos $T$:
+
+$$T = t_{\text{src}} \cdot s + \Delta t$$
+
+- $\Delta t$ (`OffsetMs`): Zeitversatz in Millisekunden (`+` = Spur startet später im Hauptvideo, `-` = Spur startet früher).
+- $s$ (`StretchFactor`): Zeitfaktor (`1.0` = unverändert, `> 1.0` = gedehnt/langsamer, `< 1.0` = gestaucht/schneller).
+  - Beispiel PAL `25 fps` → NTSC `23,976 fps` (`24000/1001`):
+    $$s = \frac{25}{24000 / 1001} \approx 1.04270833$$
+
+### 3.2 Seeking in der Live-Vorschau
+Beim Starten oder Scrubben der Vorschau an Hauptvideo-Position $T$ darf FFmpeg nicht bei $0$ anfangen zu dekodieren. Der `MediaPipelineCompiler` berechnet für jede Eingabedatei die entsprechende Quell-Startzeit:
+
+$$t_{\text{src}} = \frac{T - \Delta t}{s}$$
+
+- Für $t_{\text{src}} \ge 0$ wird Input-Seeking (`-ss`) auf $t_{\text{src}}$ gesetzt.
+- Für $t_{\text{src}} < 0$ (Spur beginnt erst nach $T$) wird ab $0$ gelesen und die verbleibende Differenz im Audio-Filtergraph als Stille vorangestellt (`adelay`) bzw. bei Untertiteln berücksichtigt.
+
+### 3.3 Verarbeitung je Spurtyp
+
+| Spurtyp | Unverändert ($\Delta t = 0, s = 1$) | Nur Offset ($\Delta t \neq 0, s = 1$) | Mit Stretch ($s \neq 1$) |
+| :--- | :--- | :--- | :--- |
+| **Video (Hauptdatei)** | `-c:v copy` | — (Master-Referenz) | — (Master-Referenz) |
+| **Audio** | `-c:a copy` | `-itsoffset` + `-c:a copy` (verlustfrei) *oder* Filtergraph | Filtergraph + Re-Encode (wählbarer Ziel-Codec, z. B. AC3/AAC/FLAC):<br>• **Mit Pitch-Shift (PAL↔NTSC)**: `asetrate` + `aresample`<br>• **Ohne Pitch-Shift**: `rubberband` / `atempo` |
+| **Text-Untertitel (SRT, ASS)** | `-c:s copy` | Direkte Timecode-Transformation in C# ($T = t_{\text{src}} \cdot s + \Delta t$) | Direkte Timecode-Transformation in C# ($T = t_{\text{src}} \cdot s + \Delta t$) |
+| **Bitmap-Untertitel (PGS, VobSub)** | `-c:s copy` | `-itsoffset` + `-c:s copy` | PTS-Skalierung (mit UI-Hinweis zu Grenzen bei starkem Stretch) |
+
+### 3.4 2-Punkt-Kalibrierung
+Wählt der Nutzer zwei Synchronisationspunkte:
+- Zeitpunkt A am Anfang: Hauptvideo $T_1$, Zusatzspur $t_1$
+- Zeitpunkt B am Ende: Hauptvideo $T_2$, Zusatzspur $t_2$
+
+Dann berechnen sich die Parameter automatisch zu:
+$$s = \frac{T_2 - T_1}{t_2 - t_1}, \qquad \Delta t = T_1 - t_1 \cdot s$$
+
+---
+
+## 4. Projektstruktur (Ist- & Zielbild)
+
+```text
+AutoDubber.slnx
+├── .gitignore                        # Schließt Build-Artefakte und lokale Mediendateien (files/) aus
+├── README.md                         # Einstiegspunkt & Schnellstart im Repository-Root
+├── start.bat                         # Windows-Starter für AutoDubber.Desktop
+├── docs/                             # Aktuelle Menschen- & KI-Dokumentation
+├── src/
+│   ├── AutoDubber.Core/              # Plattformunabhängige Medien- & Pipeline-Logik
+│   │   ├── Models/MediaModels.cs     # DubProject, MediaSource, MediaTrack, OutputTrackConfig, SyncSettings
+│   │   ├── Tools/ToolLocator.cs      # Auflösung & Fähigkeitsprüfung von ffmpeg/ffprobe aus PATH
+│   │   ├── Sync/SyncMath.cs          # Offset/Stretch-Mapping, Seek-Umrechnung, FPS-Presets, 2-Punkt-Kalibrierung
+│   │   ├── Inspection/FFprobeInspector.cs # Stream-, FPS-, Kapitel-, Disposition- & Tag-Analyse
+│   │   ├── Subtitles/                # (M2) SrtTransformer, AssTransformer
+│   │   ├── Pipeline/                 # (M2) MediaPipelineCompiler, PipelineSpec
+│   │   └── Execution/                # (M2/M3) FfmpegProcessRunner, PreviewStreamSession, MkvExporter
+│   └── AutoDubber.Desktop/           # Avalonia UI 11.3.23 (.NET 10, Win/macOS/Linux)
+│       ├── ViewModels/               # (M4) MainWindowViewModel, TrackViewModel, SyncViewModel
+│       ├── Views/                    # MainWindow + (M3) LibMpvVideoView
+│       └── Services/                 # (M4) DragDrop, ProjectStorage, Dialogs
+└── tests/
+    └── AutoDubber.Core.Tests/        # xUnit-Tests (FFprobeInspectorTests, SyncMathTests, ab M2 Compiler-Tests)
+```
