@@ -127,6 +127,7 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
         _offsetMs = model.Sync.OffsetMs;
         _stretchFactor = model.Sync.StretchFactor;
         _preservePitch = model.Sync.StretchMode == StretchMode.PreservePitch;
+        _fillGapsWithPrimaryAudio = model.Sync.FillGapsWithPrimaryAudio;
         RebuildSegments(model.Sync);
     }
 
@@ -184,6 +185,9 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
     [ObservableProperty]
     private bool _preservePitch;
 
+    [ObservableProperty]
+    private bool _fillGapsWithPrimaryAudio = true;
+
     private double? _masterDurationMs;
 
     partial void OnSelectedSegmentChanged(SyncSegmentItemViewModel? value)
@@ -204,6 +208,7 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
 
     partial void OnStretchFactorChanged(double value) => CommitSync();
     partial void OnPreservePitchChanged(bool value) => CommitSync();
+    partial void OnFillGapsWithPrimaryAudioChanged(bool value) => CommitSync();
 
     public void ApplySyncSilently(SyncSettings sync)
     {
@@ -214,6 +219,7 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
             OffsetMs = sync.OffsetMs;
             StretchFactor = sync.StretchFactor;
             PreservePitch = sync.StretchMode == StretchMode.PreservePitch;
+            FillGapsWithPrimaryAudio = sync.FillGapsWithPrimaryAudio;
             Model.Sync = sync;
             OnPropertyChanged(nameof(ActiveOffsetMs));
         }
@@ -357,7 +363,8 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
             OffsetMs: validBaseOffset,
             StretchFactor: validStretch,
             StretchMode: PreservePitch ? StretchMode.PreservePitch : StretchMode.SpeedAndPitch,
-            CutPoints: cuts is { Count: > 0 } ? cuts : null);
+            CutPoints: cuts is { Count: > 0 } ? cuts : null,
+            FillGapsWithPrimaryAudio: FillGapsWithPrimaryAudio);
 
         if (notifyListeners && !_suppressNotification)
         {

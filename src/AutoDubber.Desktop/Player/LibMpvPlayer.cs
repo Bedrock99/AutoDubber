@@ -150,7 +150,19 @@ public sealed class LibMpvPlayer : IDisposable
 
     private void ConfigureAndInitialize(IntPtr windowHandle)
     {
+        if (windowHandle == IntPtr.Zero)
+        {
+            throw new ArgumentException("Native window handle (wid) must not be zero.", nameof(windowHandle));
+        }
+
         SetOption("wid", windowHandle.ToInt64().ToString(CultureInfo.InvariantCulture));
+        if (OperatingSystem.IsWindows())
+        {
+            SetOption("vo", "gpu");
+            SetOption("gpu-context", "d3d11");
+        }
+        SetOption("force-window", "no");
+        SetOption("keepaspect-window", "no");
         SetOption("pause", "yes");
         SetOption("keep-open", "yes");
         SetOption("idle", "yes");

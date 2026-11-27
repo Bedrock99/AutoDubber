@@ -381,7 +381,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
                 StatusText = $"Analysiere {Path.GetFileName(path)}…";
                 MediaSource source = await inspector.InspectAsync(path, isPrimary: false);
-                AdditionalMediaSource entry = _project.AddAdditionalSource(source);
+                AdditionalMediaSource entry = _project.AddAdditionalSource(
+                    source,
+                    new SyncSettings(FillGapsWithPrimaryAudio: true));
 
                 var vm = new AdditionalSourceViewModel(entry, AdditionalSources.Count + 1, OnAdditionalSyncChanged);
                 vm.UpdateMasterDuration(_project.PrimarySource?.Duration);
@@ -524,7 +526,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private void ResetSync()
     {
         if (SelectedAdditionalSource is null) return;
-        SelectedAdditionalSource.ApplySyncSilently(SyncSettings.Identity);
+        SelectedAdditionalSource.ApplySyncSilently(SyncSettings.Identity with
+        {
+            FillGapsWithPrimaryAudio = SelectedAdditionalSource.FillGapsWithPrimaryAudio
+        });
         RequestDebouncedPreviewReload();
     }
 
@@ -575,7 +580,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 options,
                 progress);
 
-            SelectedAdditionalSource.ApplySyncSilently(result.RecommendedSync);
+            SelectedAdditionalSource.ApplySyncSilently(result.RecommendedSync with
+            {
+                FillGapsWithPrimaryAudio = SelectedAdditionalSource.FillGapsWithPrimaryAudio
+            });
             AutoSyncResultText = result.Summary;
             StatusText = "Auto-Sync angewendet.";
             RequestDebouncedPreviewReload(immediate: true);

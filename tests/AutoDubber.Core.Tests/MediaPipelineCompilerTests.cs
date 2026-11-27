@@ -253,4 +253,37 @@ public sealed class MediaPipelineCompilerTests
         Assert.Contains("asplit=2", beforeCutPreview.FilterComplex);
         Assert.Contains("adelay=delays=750:all=1", beforeCutPreview.FilterComplex);
     }
+
+    [Fact]
+    public void Compile_WithFillGapsWithPrimaryAudio_FillsPrefixCutAndTailGapsWithoutAdelay_AndPreservesLosslessWhenNoGapsExist()
+    {
+        MediaSource primary = CreateMockSource(Guid.NewGuid(), "main.mkv", true, VideoTrack(0), AudioTrack(1, "eng", isDefault: true));
+        MediaSource additional = CreateMockSource(Guid.NewGuid(), "de.mkv", false, AudioTrack(0, "ger"));
+
+        // Case 1: No gaps (offset=0, stretch=1, same duration) => still lossless stream copy!
+        var noGapProject = new DubProject();
+        noGapProject.SetPrimarySource(primary);
+        noGapProject.AddAdditionalSource(additional, new SyncSettings(OffsetMs: 0, StretchFactor: 1.0, FillGapsWithPrimaryAudio: true));
+
+        var compiler = new MediaPipelineCompiler();
+        PipelineSpec losslessSpec = compiler.Compile(noGapProject, new PipelineCompileOptions("C:/tmp/work"));
+        Assert.Null(losslessSpec.FilterComplex);
+
+        // Case 2: +2000ms prefix gap AND +750ms cut jump at 02:00 => fills BOTH with primary [0:1] + concat=n=4
+        var gapProject = new DubProject();
+        gapProject.SetPrimarySource(primary);
+        gapProject.AddAdditionalSource(additional, new SyncSettings(
+            OffsetMs: 2000,
+            StretchFactor: 1.0,
+            CutPoints: [new SyncCutPoint(MasterStartMs: 120_000, OffsetMs: 2750)],
+            FillGapsWithPrimaryAudio: true));
+
+        PipelineSpec gapSpec = compiler.Compile(gapProject, new PipelineCompileOptions("C:/tmp/work"));
+        Assert.NotNull(gapSpec.FilterComplex);
+        Assert.DoesNotContain("adelay=", gapSpec.FilterComplex);
+        Assert.Contains("[0:1]asplit=2", gapSpec.FilterComplex);
+        Assert.Contains("atrim=start=0:end=2", gapSpec.FilterComplex);
+        Assert.Contains("atrim=start=120:end=120.75", gapSpec.FilterComplex);
+        Assert.Contains("concat=n=4:v=0:a=1", gapSpec.FilterComplex);
+    }
 }

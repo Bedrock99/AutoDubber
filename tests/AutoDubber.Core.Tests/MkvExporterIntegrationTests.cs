@@ -228,4 +228,80 @@ public sealed class MkvExporterIntegrationTests
             }
         }
     }
+
+    [Fact]
+    public async Task ExportAsync_WithFillGapsWithPrimaryAudio_FillsPrefixWithMasterAudioInsteadOfSilence()
+    {
+        ToolEnvironmentInfo env = await ToolLocator.ProbeEnvironmentAsync();
+        if (!env.IsReady)
+        {
+            return;
+        }
+
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"autodubber_gapfill_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+
+        try
+        {
+            string primaryPath = Path.Combine(tempRoot, "master.mkv");
+            string dubPath = Path.Combine(tempRoot, "dub.mkv");
+            string outputPath = Path.Combine(tempRoot, "out_gapfill.mkv");
+
+            await RunFfmpegAsync(env.FfmpegPath!, [
+                "-y",
+                "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=6",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+                primaryPath
+            ]);
+
+            await RunFfmpegAsync(env.FfmpegPath!, [
+                "-y",
+                "-f", "lavfi", "-i", "sine=frequency=660:duration=4",
+                "-c:a", "aac",
+                dubPath
+            ]);
+
+            var inspector = new FFprobeInspector(env.FfprobePath);
+            MediaSource primary = await inspector.InspectAsync(primaryPath, isPrimary: true);
+            MediaSource dub = await inspector.InspectAsync(dubPath, isPrimary: false);
+
+            var project = new DubProject();
+            project.SetPrimarySource(primary);
+            project.AddAdditionalSource(dub, new SyncSettings(
+                OffsetMs: 2000, // 0..2s gap before dub starts!
+                StretchFactor: 1.0,
+                FillGapsWithPrimaryAudio: true));
+
+            var exporter = new MkvExporter(env.FfmpegPath);
+            await exporter.ExportAsync(
+                project,
+                outputPath,
+                new AudioExportOptions(Codec: "aac", BitrateKbps: 128),
+                copyChapters: false);
+
+            MediaSource exported = await inspector.InspectAsync(outputPath, isPrimary: true);
+            Assert.Equal(3, exported.Tracks.Count);
+
+            // Verify first 1.5s of Track 2 (stream index 2) is NOT silent (filled from Master audio!)
+            short[] prefixPcm = await AutoDubber.Core.Sync.FfmpegPcmReader.ReadMonoS16Async(
+                env.FfmpegPath!,
+                outputPath,
+                streamIndex: 2,
+                startSeconds: 0.2,
+                durationSeconds: 1.2,
+                sampleRate: 8000,
+                CancellationToken.None);
+
+            double rms = Math.Sqrt(prefixPcm.Average(s => (double)s * s));
+            Assert.True(rms > 1500.0, $"Expected audible primary audio during 0..2s prefix gap, got RMS={rms:0.1}");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

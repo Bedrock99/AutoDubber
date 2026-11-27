@@ -78,10 +78,11 @@ Wählt der Nutzer zwei Synchronisationspunkte:
 Dann berechnen sich die Parameter automatisch zu:
 $$s = \frac{T_2 - T_1}{t_2 - t_1}, \qquad \Delta t = T_1 - t_1 \cdot s$$
 
-### 3.5 Stückweise Synchronisation an Schnitten (`SyncCutPoint`)
+### 3.5 Stückweise Synchronisation an Schnitten (`SyncCutPoint`) & Original-Audio-Fallback
 Enthält eine Quelle Werbeblock- oder Szenen-Schnitte mit veränderlichem Versatz innerhalb einer Episode, speichert `SyncSettings.CutPoints` sortierte Umschaltpunkte `(MasterStartMs, OffsetMs)`:
 - Vor dem ersten Schnitt gilt `SyncSettings.OffsetMs`; ab jedem `SyncCutPoint` greift `GetEffectiveOffsetMsAt(T)` den jeweiligen Abschnittsoffset.
-- **Audio-Pipeline (`MediaPipelineCompiler`)**: Im Ein-Segment-Fall bleibt alles unverändert; ab 2 aktiven Segmenten teilt FFmpeg den gestretchten Audiostream per `asplit`, schneidet jeden Zeitabschnitt (`atrim`, `asetpts=PTS-STARTPTS`), überbrückt fehlende Audiolücken bei Aufwärtssprüngen durch kanalerhaltendes `adelay=delays=...:all=1` (bzw. überspringt Zusatz-Slates bei Abwärtssprüngen über den Startzeitpunkt von `atrim`) und fügt alles nahtlos per `concat=n=k:v=0:a=1` zusammen — identisch für Live-Vorschau und MKV-Export.
+- **Audio-Pipeline (`MediaPipelineCompiler`)**: Im Ein-Segment-Fall bleibt alles unverändert (inkl. verlustfreiem `-c:a copy`, solange keine Lücken vorliegen); ab 2 aktiven Segmenten bzw. aktiven Lücken teilt FFmpeg den gestretchten Audiostream per `asplit` und fügt alle Stücke nahtlos per `concat` zusammen — identisch für Live-Vorschau und MKV-Export.
+- **Original-Audio-Fallback (`FillGapsWithPrimaryAudio`)**: Fehlen bei der Zusatzspur Teile (Vorlauf bei `OffsetMs > 0`, Lücken bei Aufwärtssprüngen an Schnitten oder ein früher endender Ton als die Hauptdatei), werden diese Zeitfenster statt Stille automatisch aus der Haupt-Audiospur geschnitten, per `aresample`/`aformat` angeglichen und nahtlos in die Zielspur gemischt.
 - **Untertitel & Wellenform**: `SyncMath.ToMasterTime` und `AudioWaveformExtractor.SliceFromCache` berücksichtigen `CutPoints` abschnittsweise; `WaveformCompareView` zeichnet Schnittgrenzen als gestrichelte vertikale Linien ein.
 
 ---

@@ -115,11 +115,13 @@ Letzte Aktualisierung: **2026-11-27**
        - **Stufe 2 (Stimmenfilter — Standard `KI: MDX-Net Inst_HQ_5`)**: Dropdown zwischen `KI: MDX-Net Inst_HQ_5` (`MdxVocalSeparator` in reinem C# via DirectML/CPU Bluestein `5120`-STFT/ISTFT), `Non-AI: FFmpeg (L-R / Sprachband)` und `Aus (Original-Audio)`, plus Checkbox **`Ganze Spur`** (Anker-Fenster vs. gesamte Spur).
        - **Stufe 3 (FFT — Standard `500 Hz · 6s-Raster`)**: Dropdown zwischen `500 Hz · 6s-Raster (empfohlen)`, `500 Hz · 3s-Raster · ±120s (Tiefenscan)` (`AutoSyncPrecision.Deep`) und `200 Hz · 5 Anker (Schnell)`.
        - `AiModelManager` lädt Modelle on-demand mit Fortschrittsanzeige nach `%LOCALAPPDATA%\AutoDubber\models`.
+     - **Original-Audio-Fallback bei fehlendem Ton (`FillGapsWithPrimaryAudio`)**: Fehlen bei einer Zusatzspur Bereiche (Vorlauf vor `OffsetMs > 0`, Lücken bei Schnitt-Sprüngen oder ein früher endender Ton vor dem Videoende), fügt die Single-Pipeline in Vorschau & Export an diesen Stellen automatisch exakt synchron das Original-Audio der Hauptdatei statt Stille ein (abschaltbar per Checkbox in der Box `DELAYS`).
+     - **Embedded `libmpv` Windows-Stabilisierung**: Explizite D3D11-VO-Optionen (`vo=gpu`, `gpu-context=d3d11`, `force-window=no`, `keepaspect-window=no`) und Entfernung von `ClipToBounds`/`CornerRadius` am `NativeControlHost`-Container verhindern ein abgedocktes 2. Video-Fenster beim ersten Start.
   4. **Cross-Platform- & Single-EXE-Packaging-Doku**: Publish-Anleitung inkl. `PublishSingleFile=true` + `IncludeNativeLibrariesForSelfExtract=true` in [`README.md`](../README.md) ergänzt.
-  5. **Tests**: `AutoSyncAnalyzerTests`, `AudioWaveformExtractorTests`, `MediaPipelineCompilerTests`, `ProjectSerializerTests` & `MkvExporterIntegrationTests` (inkl. `SegmentDenseMatches`, `BuildVocalSuppressionFilter`, `LanguageCodeMapper`, STFT/ISTFT-Roundtrip `5120`, Whisper-Großsprung-Korridore, Multi-Segment-Export & `UVR-MDX-NET-Inst_HQ_5.onnx` DirectML-End-to-End-Prüfung an `Sample.Series S01E01`).
+  5. **Tests**: `AutoSyncAnalyzerTests`, `AudioWaveformExtractorTests`, `MediaPipelineCompilerTests`, `ProjectSerializerTests` & `MkvExporterIntegrationTests` (inkl. `FillGapsWithPrimaryAudio`-Filtergraph + echtem Prefix-Gap-MKV-Export, `SegmentDenseMatches`, `LanguageCodeMapper`, STFT/ISTFT `5120`, Whisper-Korridore & `UVR-MDX-NET-Inst_HQ_5.onnx` DirectML-Lauf).
 - **Verifiziert**:
   - `dotnet build` mit `0` Warnungen und `0` Fehlern.
-  - `dotnet test` mit `41/41` bestandenen Tests.
+  - `dotnet test` mit `43/43` bestandenen Tests.
 
 ---
 

@@ -3,7 +3,7 @@
   "project": {
     "name": "AutoDubber",
     "description": "Cross-platform .NET 10 tool for muxing a high-quality primary video with additional audio/subtitle tracks, featuring offset/stretch sync and a unified FFmpeg pipeline for both live preview and final MKV export.",
-    "lastUpdated": "2026-11-27T19:50:00+01:00",
+    "lastUpdated": "2026-11-27T20:25:00+01:00",
     "currentPhase": "milestone_6_completed",
     "currentMilestoneId": "M6",
     "nextMilestoneId": "M7"
@@ -44,8 +44,8 @@
     },
     "lastVerifiedTests": {
       "command": "dotnet test --verbosity normal",
-      "total": 41,
-      "passed": 41,
+      "total": 43,
+      "passed": 43,
       "failed": 0
     }
   },
@@ -162,7 +162,7 @@
       "acceptanceCriteria": [
         "Delay-Änderungen und Spulen starten bei pausierter Vorschau niemals automatisch die Wiedergabe.",
         "Mehrpunkt-FFT-Auto-Sync erkennt sowohl konstante Offsets als auch PAL/NTSC-Speedups sowie Mid-Episode-Schnitt-Sprünge zuverlässig und korrigiert sie stückweise in Vorschau und Export.",
-        "dotnet build und dotnet test (41/41) bestehen ohne Fehler."
+        "dotnet build und dotnet test (43/43) bestehen ohne Fehler."
       ]
     },
     {

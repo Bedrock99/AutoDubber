@@ -128,7 +128,8 @@ public sealed record SyncSettings(
     double OffsetMs = 0.0,
     double StretchFactor = 1.0,
     StretchMode StretchMode = StretchMode.SpeedAndPitch,
-    IReadOnlyList<SyncCutPoint>? CutPoints = null)
+    IReadOnlyList<SyncCutPoint>? CutPoints = null,
+    bool FillGapsWithPrimaryAudio = false)
 {
     public static SyncSettings Identity { get; } = new();
 
