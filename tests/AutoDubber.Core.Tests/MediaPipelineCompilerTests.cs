@@ -278,8 +278,10 @@ public sealed class MediaPipelineCompilerTests
             CutPoints: [new SyncCutPoint(MasterStartMs: 120_000, OffsetMs: 2750)],
             FillGapsWithPrimaryAudio: true));
 
-        PipelineSpec gapSpec = compiler.Compile(gapProject, new PipelineCompileOptions("C:/tmp/work"));
+        PipelineSpec gapSpec = compiler.Compile(gapProject, new PipelineCompileOptions("C:/tmp/work", PreviewSeekTime: TimeSpan.Zero));
         Assert.NotNull(gapSpec.FilterComplex);
+        // Critical regression check: Segment 0 starts at actualStartSrc=0 -> additional input MUST start at 0 (no SeekBeforeInput!)
+        Assert.Null(gapSpec.Inputs[1].SeekBeforeInput);
         Assert.DoesNotContain("adelay=", gapSpec.FilterComplex);
         Assert.Contains("[0:1]asplit=2", gapSpec.FilterComplex);
         Assert.Contains("atrim=start=0:end=2", gapSpec.FilterComplex);

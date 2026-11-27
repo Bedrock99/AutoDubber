@@ -727,7 +727,7 @@ public sealed class MediaPipelineCompiler
                 actualStartSrc = desiredStartSrc;
             }
 
-            if (actualStartSrc > 0.0005 && actualStartSrc < minNonNegSrc)
+            if (actualStartSrc >= 0.0 && actualStartSrc < minNonNegSrc)
             {
                 minNonNegSrc = actualStartSrc;
             }

@@ -225,7 +225,7 @@
                   <TextBlock Grid.Column="0" Text="DELAYS (Segmente)" FontSize="11" FontWeight="Bold" Opacity="0.85" VerticalAlignment="Center" />
                   <CheckBox Grid.Column="1"
                             Content="Fehlenden Ton mit Original-Audio füllen"
-                            IsChecked="{Binding SelectedAdditionalSource.FillGapsWithPrimaryAudio}"
+                            IsChecked="{Binding SelectedAdditionalSource.FillGapsWithPrimaryAudio, FallbackValue=True}"
                             FontSize="11"
                             ToolTip.Tip="Spielt vor dem Einsatz der 2. Spur, in Schnitt-Lücken und am Ende automatisch das Original-Audio der Hauptdatei statt Stille" />
                 </Grid>

@@ -40,5 +40,6 @@
 | :--- | :--- | :--- |
 | [`README.md`](./README.md) | Übersicht, Kernanforderungen, aktueller Status, Dokument-Index | Mensch & KI |
 | [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Technische Architektur, Single-Pipeline-Konzept, Sync-Mathematik, UI-Layout | Mensch & KI |
+| [`SYNC_TECH.md`](./SYNC_TECH.md) | Tiefen-Referenz: 3-stufiges Auto-Sync (Whisper, MDX-Net `Inst_HQ_5`, FFT), Schnitterkennung & Original-Audio-Fallback | Mensch & KI |
 | [`MILESTONES.md`](./MILESTONES.md) | Meilensteine M0–M6 mit Aufgaben, Akzeptanzkriterien und Status | Mensch & KI |
 | [`project-state.json`](./project-state.json) | Strukturierter, maschinenlesbarer Live-Zustand des Projekts | KI-Agenten & Tooling |

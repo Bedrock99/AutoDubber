@@ -55,6 +55,7 @@
     "files": [
       "docs/README.md",
       "docs/ARCHITECTURE.md",
+      "docs/SYNC_TECH.md",
       "docs/MILESTONES.md",
       "docs/project-state.json"
     ],
