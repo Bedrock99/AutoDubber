@@ -322,4 +322,91 @@ public sealed class AutoSyncAnalyzerTests
         Assert.Equal("pan=mono|c0=c0-c1", AutoSyncAnalyzer.BuildVocalSuppressionFilter(stereoTrack, suppressVocals: true));
         Assert.Equal("bandreject=f=1100:t=h:w=1600", AutoSyncAnalyzer.BuildVocalSuppressionFilter(monoTrack, suppressVocals: true));
     }
+
+    [Fact]
+    public void LanguageCodeMapper_MapsBetweenIso3AndIso2_IncludingRussianJapaneseSpanish()
+    {
+        Assert.True(LanguageCodeMapper.IsUndefined(null));
+        Assert.True(LanguageCodeMapper.IsUndefined("und"));
+        Assert.False(LanguageCodeMapper.IsUndefined("rus"));
+
+        Assert.Equal("auto", LanguageCodeMapper.ToWhisperLanguageOrAuto("und"));
+        Assert.Equal("de", LanguageCodeMapper.ToWhisperLanguageOrAuto("ger"));
+        Assert.Equal("ru", LanguageCodeMapper.ToWhisperLanguageOrAuto("rus"));
+        Assert.Equal("ja", LanguageCodeMapper.ToWhisperLanguageOrAuto("jpn"));
+        Assert.Equal("es", LanguageCodeMapper.ToWhisperLanguageOrAuto("spa"));
+
+        Assert.Equal("rus", LanguageCodeMapper.ToIso639Dash2("ru"));
+        Assert.Equal("jpn", LanguageCodeMapper.ToIso639Dash2("ja"));
+        Assert.Equal("spa", LanguageCodeMapper.ToIso639Dash2("es"));
+        Assert.Equal("deu", LanguageCodeMapper.ToIso639Dash2("de"));
+        Assert.Equal("Russisch", LanguageCodeMapper.GetGermanDisplayName("rus"));
+    }
+
+    [Fact]
+    public void MdxVocalSeparator_StftAndIstft_ReconstructsStereoChunkAndDownmixes()
+    {
+        int chunkLen = MdxVocalSeparator.HopLength * (MdxVocalSeparator.DimT - 1);
+        var left = new float[chunkLen];
+        var right = new float[chunkLen];
+
+        // Use frequencies inside [0..dim_f) (< 17.6 kHz at 44.1 kHz) so cropped bins hold full signal energy
+        for (int i = 0; i < chunkLen; i++)
+        {
+            double t = i / (double)MdxVocalSeparator.ModelSampleRate;
+            left[i] = (float)(0.4 * Math.Sin(2 * Math.PI * 440.0 * t));
+            right[i] = (float)(0.4 * Math.Sin(2 * Math.PI * 880.0 * t));
+        }
+
+        var tensor = new float[4 * MdxVocalSeparator.DimF * MdxVocalSeparator.DimT];
+        MdxVocalSeparator.ComputeStereoStftIntoTensor(left, right, tensor);
+        (float[] recL, float[] recR) = MdxVocalSeparator.ReconstructStereoIstftFromTensor(tensor, chunkLen);
+
+        // Verify interior frames match input signal with minimal reconstruction error
+        double maxErrL = 0.0;
+        double maxErrR = 0.0;
+        for (int i = 8192; i < chunkLen - 8192; i++)
+        {
+            maxErrL = Math.Max(maxErrL, Math.Abs(recL[i] - left[i]));
+            maxErrR = Math.Max(maxErrR, Math.Abs(recR[i] - right[i]));
+        }
+
+        Assert.True(maxErrL < 0.01, $"Left STFT->ISTFT max reconstruction error was {maxErrL}");
+        Assert.True(maxErrR < 0.01, $"Right STFT->ISTFT max reconstruction error was {maxErrR}");
+
+        short[] mono8k = MdxVocalSeparator.Downmix44kToMono8kS16(recL, recR);
+        Assert.InRange(mono8k.Length, (int)(chunkLen / 5.52) - 5, (int)(chunkLen / 5.51) + 5);
+    }
+
+    [Fact]
+    public void WhisperJumpAnalyzer_MatchSegmentsAcrossTracks_DetectsLargeSceneJumpCorridors()
+    {
+        var master = new List<WhisperTimedSegment>
+        {
+            new(10, 14, "Inspector Morales check the hallway cameras immediately.", "es"),
+            new(15, 19, "Nobody leaves the apartment building tonight.", "es"),
+            new(20, 24, "Keep the flashlight pointed toward the stairwell.", "es"),
+            // Master has an extra 120s scene before continuing!
+            new(200, 204, "Wait the attic door just slammed behind Manuel.", "es"),
+            new(205, 209, "Bring the heavy fire axe before something climbs down.", "es"),
+            new(210, 214, "Stay close to Pablo near the broken generator.", "es")
+        };
+
+        var secondary = new List<WhisperTimedSegment>
+        {
+            new(10, 14, "Inspector Morales check the hallway cameras immediately.", "ru"),
+            new(15, 19, "Nobody leaves the apartment building tonight.", "ru"),
+            new(20, 24, "Keep the flashlight pointed toward the stairwell.", "ru"),
+            // Secondary jumps ahead 120 seconds (master=200s matches secondary=80s => +120,000 ms offset)
+            new(80, 84, "Wait the attic door just slammed behind Manuel.", "ru"),
+            new(85, 89, "Bring the heavy fire axe before something climbs down.", "ru"),
+            new(90, 94, "Stay close to Pablo near the broken generator.", "ru")
+        };
+
+        List<WhisperCorridorHint> corridors = WhisperJumpAnalyzer.MatchSegmentsAcrossTracks(
+            master, secondary, stretchFactor: 1.0, masterDurationSec: 250.0);
+
+        Assert.NotEmpty(corridors);
+        Assert.Contains(corridors, c => Math.Abs(c.EstimatedOffsetMs - 120_000.0) < 2000.0);
+    }
 }

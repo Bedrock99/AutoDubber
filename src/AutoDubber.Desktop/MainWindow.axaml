@@ -145,28 +145,57 @@
                 BorderBrush="#33FFFFFF"
                 IsEnabled="{Binding HasSelectedAdditionalSource}">
           <StackPanel Spacing="8">
-            <!-- Box 1: Delays automatisch erzeugen (FFT) -->
+            <!-- Box 1: Delays automatisch erzeugen (Stufe 1 Whisper + Stufe 2 FFT / KI) -->
             <Border Padding="8" CornerRadius="4" Background="#12141A" BorderThickness="1" BorderBrush="#22FFFFFF">
               <StackPanel Spacing="6">
-                <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
                   <TextBlock Grid.Column="0" Text="DELAYS AUTOMATISCH ERZEUGEN" FontSize="11" FontWeight="Bold" Opacity="0.85" VerticalAlignment="Center" />
-                  <CheckBox Grid.Column="1"
-                            Content="Extrem genau (500 Hz)"
-                            IsChecked="{Binding UseUltraPrecisionSync}"
-                            FontSize="11"
-                            ToolTip.Tip="Scannt die komplette Audiospur im 6s-Raster inkl. Schnitt-Erkennung und 500-Hz-Sub-Sample-Verfeinerung" />
-                  <CheckBox Grid.Column="2"
-                            Content="Ohne Stimmen"
-                            IsChecked="{Binding SuppressVocalsForAutoSync}"
-                            FontSize="11"
-                            ToolTip.Tip="Zusatz-Filter: entfernt vor der FFT zentrierte Dialog-Stimmen (Stereo L-R / Sprachband-Filter), um Musik &amp; Geräusche abzugleichen" />
-                  <Button Grid.Column="3"
-                          Content="Auto-Sync (FFT)"
+                  <Button Grid.Column="1"
+                          Content="Auto-Sync starten"
                           Padding="10,3"
                           FontWeight="SemiBold"
                           IsEnabled="{Binding !IsAnalyzingSync}"
                           Command="{Binding RunAutoSyncCommand}" />
-                  <Button Grid.Column="4" Content="Zurücksetzen" Padding="8,3" Command="{Binding ResetSyncCommand}" />
+                  <Button Grid.Column="2" Content="Zurücksetzen" Padding="8,3" Command="{Binding ResetSyncCommand}" />
+                </Grid>
+
+                <!-- Stufe 1: Optional Whisper for large scene jumps & auto language detection -->
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                  <CheckBox Grid.Column="0"
+                            Content="Stufe 1: Große Sprünge per Whisper (KI)"
+                            IsChecked="{Binding UseWhisperStage1}"
+                            FontSize="11"
+                            ToolTip.Tip="Erkennt per lokalem Whisper auch große Szenenschnitte/fehlende Intros (> 45 s) in allen Sprachen und schlägt fehlende Sprach-Tags vor" />
+                  <ComboBox Grid.Column="1"
+                            ItemsSource="{Binding AvailableWhisperModels}"
+                            SelectedItem="{Binding SelectedWhisperModel}"
+                            IsEnabled="{Binding UseWhisperStage1}"
+                            FontSize="11"
+                            Padding="6,2"
+                            HorizontalAlignment="Left"
+                            MinWidth="185" />
+                </Grid>
+
+                <!-- Stufe 2: FFT precision + Vocal suppression mode + Full-track KI toggle -->
+                <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
+                  <CheckBox Grid.Column="0"
+                            Content="Extrem genau (500 Hz)"
+                            IsChecked="{Binding UseUltraPrecisionSync}"
+                            FontSize="11"
+                            ToolTip.Tip="Nur für das FFT: 6s-Raster über die ganze Episode + Schnitt-Lokalisierung + 500-Hz-Feinverfeinerung" />
+                  <TextBlock Grid.Column="1" Text="Stimmen:" FontSize="11" Opacity="0.8" VerticalAlignment="Center" Margin="4,0,0,0" />
+                  <ComboBox Grid.Column="2"
+                            ItemsSource="{Binding AvailableVocalFilters}"
+                            SelectedItem="{Binding SelectedVocalFilter}"
+                            FontSize="11"
+                            Padding="6,2"
+                            HorizontalAlignment="Stretch" />
+                  <CheckBox Grid.Column="3"
+                            Content="KI ganze Spur"
+                            IsChecked="{Binding SeparateFullTrackWithAi}"
+                            IsEnabled="{Binding IsAiVocalFilterSelected}"
+                            FontSize="11"
+                            ToolTip.Tip="Entfernt die Stimmen über die gesamte Audiospur via MDX-Net GPU/CPU statt nur an den besten Ankerpunkten" />
                 </Grid>
 
                 <TextBlock Text="{Binding AutoSyncResultText}"

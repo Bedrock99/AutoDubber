@@ -110,11 +110,15 @@ Letzte Aktualisierung: **2026-11-27**
      - Verifiziert an `Sample.Series S01E01`: erkennt automatisch `1.042708 (PAL 25 → 23,976 fps)`, **2 Segmente** (`Start: +8353,7 ms` und Schnitt bei `12:58` → `+9019,9 ms`, `Δ +666,2 ms`) in ~14 s und übernimmt die `CutPoints` direkt in Projekt, Pipeline & UI.
      - **Schnitt-Segment-Editor & Single-Pipeline-Concat**: `MainWindow` gliedert das Sync-Panel in drei Boxen (`DELAYS AUTOMATISCH ERZEUGEN`, `DELAYS`, `STRETCH`), bietet beim FFT die Zusatz-Option **„Ohne Stimmen“** (`pan=mono|c0=c0-c1` / Sprachband-Notch für M&E/SFX-Abgleich), zeigt alle Abschnitte mit vertikal ausgerichteten Delay-Boxen + `ms` (`1. Ab 00:00:00 – 00:12:58`, …), speichert alle `CutPoints` zuverlässig in `.autodubber.json` und rendert alles einheitlich als `asplit`/`atrim`/`adelay`/`concat`-Filtergraph (inkl. Schnittmarkern in `WaveformCompareView`).
      - UI-Button `Auto-Sync (FFT)` + Toggles `Extrem genau (500 Hz)` & `Ohne Stimmen` sowie **`Projekt speichern (Strg+S)`** und **`Projekt speichern unter…`** in der Toolbar.
-  4. **Cross-Platform-Packaging-Doku**: Publish- und Laufzeit-Anleitung für Windows, Linux und macOS in [`README.md`](../README.md) ergänzt.
-  5. **Tests**: `AutoSyncAnalyzerTests`, `AudioWaveformExtractorTests`, `MediaPipelineCompilerTests`, `ProjectSerializerTests` & `MkvExporterIntegrationTests` (inkl. `SegmentDenseMatches`-Stille-Snapping, `BuildVocalSuppressionFilter`, `asplit`/`atrim`/`adelay`/`concat`-Export/Seek, `CutPoints`-JSON-Roundtrip und realem Multi-Segment-MKV-Export).
+     - **2-stufiges KI-Sync-System in reinem C# (ohne Python, Single-EXE-fähig)**:
+       - **Stufe 1 (optional per Checkbox, Standard `Whisper Small`)**: `WhisperJumpAnalyzer` (`Whisper.net` Vulkan/CPU) mit `.WithLanguage(trackTag | "auto")` + `.WithTranslate()` erkennt auch große Szenen-Sprünge (`> 45 s`) über beliebige Sprachen (EN/DE/ES/JA/RU/…) und schlägt bei fehlendem/`und` Sprach-Tag eine Übernahme per Bestätigungsdialog (`LanguageCodeMapper`, ISO 639-1 → 639-2) vor.
+       - **Stufe 2 (FFT + Stimmenfilter-Auswahl, Standard `KI: MDX-Net Inst_HQ_5`)**: Dropdown zwischen `KI: MDX-Net Inst_HQ_5` (`MdxVocalSeparator` in reinem C# via DirectML/CPU Bluestein `5120`-STFT/ISTFT), `Non-AI: FFmpeg (L-R / Sprachband)` und `Aus (Original-Audio)`, plus separate Checkbox **`KI ganze Spur`** (Anker-Fenster vs. gesamte Spur) unabhängig von `Extrem genau (500 Hz)`.
+       - `AiModelManager` lädt Modelle on-demand mit Fortschrittsanzeige nach `%LOCALAPPDATA%\AutoDubber\models`.
+  4. **Cross-Platform- & Single-EXE-Packaging-Doku**: Publish-Anleitung inkl. `PublishSingleFile=true` + `IncludeNativeLibrariesForSelfExtract=true` in [`README.md`](../README.md) ergänzt.
+  5. **Tests**: `AutoSyncAnalyzerTests`, `AudioWaveformExtractorTests`, `MediaPipelineCompilerTests`, `ProjectSerializerTests` & `MkvExporterIntegrationTests` (inkl. `SegmentDenseMatches`, `BuildVocalSuppressionFilter`, `LanguageCodeMapper`, STFT/ISTFT-Roundtrip `5120`, Whisper-Großsprung-Korridore, Multi-Segment-Export & `UVR-MDX-NET-Inst_HQ_5.onnx` DirectML-End-to-End-Prüfung an `Sample.Series S01E01`).
 - **Verifiziert**:
   - `dotnet build` mit `0` Warnungen und `0` Fehlern.
-  - `dotnet test` mit `38/38` bestandenen Tests.
+  - `dotnet test` mit `41/41` bestandenen Tests.
 
 ---
 

@@ -22,14 +22,15 @@
 
 ## Aktueller Stand (Snapshot)
 
-- **Aktuelle Phase**: **M6 abgeschlossen** (Playback-Feinschliff mit `-1s`/`+1s` & Erhalt des Pause-Zustands, flüssig mitlaufende 30-Hz-Wellenform mit Zoom `10 s`–`2 min` & Schnittmarkern, *Extrem-Präzise* 6s-Raster-FFT + 500-Hz-Sub-Sample-Sync inkl. automatischer Schnitt-Lokalisierung & Multi-Segment-Korrektur, Projekt speichern (`Strg+S`) / speichern unter sowie Cross-Platform-Packaging-Doku).
+- **Aktuelle Phase**: **M6 abgeschlossen** (inkl. 2-stufigem KI-Auto-Sync in reinem C#: opt. **Stufe 1 Whisper** für Groß-Sprünge & automatische Sprach-Tag-Erkennung + **Stufe 2 UVR MDX-Net `Inst_HQ_5`** über DirectML / FFmpeg / Standard + 6s-Raster-FFT & Multi-Segment-Schnittkorrektur, Playback-Feinschliff, 30-Hz-Wellenform mit Zoom & Schnittmarkern, `Strg+S` & Single-EXE-Packaging).
 - **Nächster Meilenstein**: **M7 — Batch-Workflow & Export-Queue (`planned`)**
 - **Verifizierte Umgebung**:
   - `.NET SDK`: `10.0.401`
   - `ffmpeg` & `ffprobe`: `9.0.1` im `PATH` vorhanden (inkl. `librubberband` und `libass`)
   - `libmpv`: unter Windows via NuGet-Paket `Endpne.LibMPV.Windows 0.41.0` (`libmpv/win-x64/libmpv-2.dll`, Ladetest erfolgreich); unter Linux/macOS über System-`libmpv` (`libmpv.so.2` / `libmpv.2.dylib`)
+  - **Lokale C#-KI-Backends**: `Whisper.net 1.9.1` (+ `Runtime` / `Runtime.Vulkan`) & `Microsoft.ML.OnnxRuntime.DirectML 1.24.4` (Modelle on-demand nach `%LOCALAPPDATA%\AutoDubber\models`)
 - **Code-Status**:
-  - `AutoDubber.slnx` mit `AutoDubber.Core`, `AutoDubber.Desktop` (Avalonia `11.3.23`, `CommunityToolkit.Mvvm` `8.4.2`) und `AutoDubber.Core.Tests` (`38/38` Tests bestanden).
+  - `AutoDubber.slnx` mit `AutoDubber.Core`, `AutoDubber.Desktop` (Avalonia `11.3.23`, `CommunityToolkit.Mvvm` `8.4.2`) und `AutoDubber.Core.Tests` (`41/41` Tests bestanden).
 
 ---
 

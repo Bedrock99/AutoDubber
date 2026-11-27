@@ -103,7 +103,36 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private bool _useUltraPrecisionSync = true;
 
     [ObservableProperty]
-    private bool _suppressVocalsForAutoSync;
+    private bool _useWhisperStage1;
+
+    [ObservableProperty]
+    private WhisperModelOption _selectedWhisperModel = new(WhisperModelSize.Small, "Small (~466 MB, empfohlen)");
+
+    [ObservableProperty]
+    private VocalFilterOption _selectedVocalFilter = new(VocalSuppressionMode.MdxNetInstHq5, "KI: MDX-Net Inst_HQ_5 (~56 MB)");
+
+    [ObservableProperty]
+    private bool _separateFullTrackWithAi;
+
+    public bool IsAiVocalFilterSelected => SelectedVocalFilter.Mode == VocalSuppressionMode.MdxNetInstHq5;
+
+    public IReadOnlyList<WhisperModelOption> AvailableWhisperModels { get; } =
+    [
+        new(WhisperModelSize.Small, "Small (~466 MB, empfohlen)"),
+        new(WhisperModelSize.Base, "Base (~142 MB, schnell)")
+    ];
+
+    public IReadOnlyList<VocalFilterOption> AvailableVocalFilters { get; } =
+    [
+        new(VocalSuppressionMode.MdxNetInstHq5, "KI: MDX-Net Inst_HQ_5 (~56 MB)"),
+        new(VocalSuppressionMode.FfmpegFilter, "Non-AI: FFmpeg (L-R / Sprachband)"),
+        new(VocalSuppressionMode.None, "Aus (Original-Audio)")
+    ];
+
+    partial void OnSelectedVocalFilterChanged(VocalFilterOption value) =>
+        OnPropertyChanged(nameof(IsAiVocalFilterSelected));
+
+    public Func<string, string, Task<bool>>? ConfirmActionAsync { get; set; }
 
     [ObservableProperty]
     private string _autoSyncResultText = string.Empty;
@@ -526,25 +555,33 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 ? AutoSyncPrecision.Ultra
                 : AutoSyncPrecision.Standard;
 
+            var options = new AutoSyncOptions(
+                Precision: precision,
+                VocalSuppression: SelectedVocalFilter.Mode,
+                SeparateFullTrackWithAi: SeparateFullTrackWithAi,
+                UseWhisperStage1: UseWhisperStage1,
+                WhisperModel: SelectedWhisperModel.Size,
+                StretchMode: mode);
+
             var progress = new Progress<string>(msg => _dispatchToUi(() => AutoSyncResultText = msg));
-            AutoSyncResult result = await analyzer.AnalyzeAsync(
+            AutoSyncResult result = await analyzer.AnalyzeWithOptionsAsync(
                 _project.PrimarySource,
                 primaryAudio,
                 SelectedAdditionalSource.Model.Source,
                 additionalAudio,
-                mode,
-                progress,
-                precision: precision,
-                suppressVocals: SuppressVocalsForAutoSync);
+                options,
+                progress);
 
             SelectedAdditionalSource.ApplySyncSilently(result.RecommendedSync);
             AutoSyncResultText = result.Summary;
-            StatusText = "Auto-Sync (FFT) angewendet.";
+            StatusText = "Auto-Sync angewendet.";
             RequestDebouncedPreviewReload(immediate: true);
             if (ShowWaveform)
             {
                 _ = RefreshWaveformAsync();
             }
+
+            await OfferApplyDetectedLanguagesAsync(result.DetectedLanguages);
         }
         catch (Exception ex)
         {
@@ -1211,6 +1248,51 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private static string FormatTime(TimeSpan ts) =>
         ts < TimeSpan.Zero ? "00:00:00" : ts.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture);
 
+    private async Task OfferApplyDetectedLanguagesAsync(IReadOnlyList<WhisperDetectedTrackLanguage>? detected)
+    {
+        if (detected is null || detected.Count == 0 || ConfirmActionAsync is null)
+        {
+            return;
+        }
+
+        var applicable = new List<(WhisperDetectedTrackLanguage Detected, OutputTrackViewModel TrackVm)>();
+        foreach (WhisperDetectedTrackLanguage item in detected)
+        {
+            OutputTrackViewModel? trackVm = OutputTracks.FirstOrDefault(t =>
+                t.Config.SourceId == item.SourceId &&
+                t.Config.SourceStreamIndex == item.StreamIndex &&
+                LanguageCodeMapper.IsUndefined(t.OutputLanguage));
+            if (trackVm is not null)
+            {
+                applicable.Add((item, trackVm));
+            }
+        }
+
+        if (applicable.Count == 0)
+        {
+            return;
+        }
+
+        string lines = string.Join("\n", applicable.Select(a =>
+            $"• {a.TrackVm.SourceLabel} ({a.Detected.TrackDisplayName}): \"{a.Detected.DetectedIso3}\" ({a.Detected.GermanDisplayName})"));
+
+        bool confirmed = await ConfirmActionAsync(
+            "Erkannte Sprache übernehmen?",
+            $"Whisper hat für folgende bisher unbeschriftete Spur(en) die Sprache erkannt:\n\n{lines}\n\nSoll das Sprach-Tag in den Endvideo-Spuren entsprechend gesetzt werden?");
+
+        if (!confirmed)
+        {
+            return;
+        }
+
+        foreach ((WhisperDetectedTrackLanguage d, OutputTrackViewModel trackVm) in applicable)
+        {
+            trackVm.OutputLanguage = d.DetectedIso3;
+        }
+
+        StatusText = "Erkannte Sprach-Tags in Endvideo-Spuren übernommen.";
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_disposed) return;
@@ -1224,6 +1306,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 }
 
 public sealed record WaveformSpanOption(double TotalSeconds, string Label)
+{
+    public override string ToString() => Label;
+}
+
+public sealed record WhisperModelOption(WhisperModelSize Size, string Label)
+{
+    public override string ToString() => Label;
+}
+
+public sealed record VocalFilterOption(VocalSuppressionMode Mode, string Label)
 {
     public override string ToString() => Label;
 }

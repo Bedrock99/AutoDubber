@@ -21,6 +21,21 @@ public enum AutoSyncPrecision
     Ultra
 }
 
+public enum VocalSuppressionMode
+{
+    None,
+    FfmpegFilter,
+    MdxNetInstHq5
+}
+
+public sealed record AutoSyncOptions(
+    AutoSyncPrecision Precision = AutoSyncPrecision.Ultra,
+    VocalSuppressionMode VocalSuppression = VocalSuppressionMode.MdxNetInstHq5,
+    bool SeparateFullTrackWithAi = false,
+    bool UseWhisperStage1 = false,
+    WhisperModelSize WhisperModel = WhisperModelSize.Small,
+    StretchMode StretchMode = StretchMode.SpeedAndPitch);
+
 /// <summary>
 /// Single anchor-point correlation measurement between master and additional audio.
 /// </summary>
@@ -40,7 +55,8 @@ public sealed record AutoSyncResult(
     double ConfidenceScore,
     string Summary,
     IReadOnlyList<AnchorSyncMatch> Anchors,
-    string? CutWarning = null);
+    string? CutWarning = null,
+    IReadOnlyList<WhisperDetectedTrackLanguage>? DetectedLanguages = null);
 
 /// <summary>
 /// Two-stage multi-point FFT cross-correlation analyzer with piecewise cut-segment detection.
@@ -61,7 +77,7 @@ public sealed class AutoSyncAnalyzer
                 "ffmpeg executable was not found in PATH or at the configured override path.");
     }
 
-    public async Task<AutoSyncResult> AnalyzeAsync(
+    public Task<AutoSyncResult> AnalyzeAsync(
         MediaSource primarySource,
         MediaTrack primaryAudioTrack,
         MediaSource additionalSource,
@@ -70,12 +86,35 @@ public sealed class AutoSyncAnalyzer
         IProgress<string>? statusProgress = null,
         CancellationToken cancellationToken = default,
         AutoSyncPrecision precision = AutoSyncPrecision.Standard,
-        bool suppressVocals = false)
+        bool suppressVocals = false) =>
+        AnalyzeWithOptionsAsync(
+            primarySource,
+            primaryAudioTrack,
+            additionalSource,
+            additionalAudioTrack,
+            new AutoSyncOptions(
+                Precision: precision,
+                VocalSuppression: suppressVocals ? VocalSuppressionMode.FfmpegFilter : VocalSuppressionMode.None,
+                SeparateFullTrackWithAi: false,
+                UseWhisperStage1: false,
+                StretchMode: stretchMode),
+            statusProgress,
+            cancellationToken);
+
+    public async Task<AutoSyncResult> AnalyzeWithOptionsAsync(
+        MediaSource primarySource,
+        MediaTrack primaryAudioTrack,
+        MediaSource additionalSource,
+        MediaTrack additionalAudioTrack,
+        AutoSyncOptions options,
+        IProgress<string>? statusProgress = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(primarySource);
         ArgumentNullException.ThrowIfNull(primaryAudioTrack);
         ArgumentNullException.ThrowIfNull(additionalSource);
         ArgumentNullException.ThrowIfNull(additionalAudioTrack);
+        ArgumentNullException.ThrowIfNull(options);
 
         double masterDurationSec = primarySource.Duration?.TotalSeconds
             ?? primaryAudioTrack.Duration?.TotalSeconds
@@ -89,32 +128,70 @@ public sealed class AutoSyncAnalyzer
             throw new InvalidOperationException("Audio tracks must be at least 4 seconds long for multi-point FFT auto-sync.");
         }
 
-        if (precision == AutoSyncPrecision.Ultra && masterDurationSec >= 60.0 && masterDurationSec <= 5400.0)
+        // Optional Stage 1: Whisper cross-language scan for large jumps (> 45s) and missing language tags
+        WhisperJumpAnalysisResult? whisperResult = null;
+        if (options.UseWhisperStage1)
         {
-            return await AnalyzeUltraFullTrackAsync(
+            List<double> initialStretches = BuildCandidateStretchFactors(
+                primarySource, additionalSource, masterDurationSec, additionalDurationSec);
+            double initialStretch = initialStretches.Count > 0 ? initialStretches[0] : 1.0;
+
+            var whisperAnalyzer = new WhisperJumpAnalyzer(_ffmpegPath);
+            whisperResult = await whisperAnalyzer.AnalyzeAsync(
+                primarySource,
+                primaryAudioTrack,
+                additionalSource,
+                additionalAudioTrack,
+                initialStretch,
+                options.WhisperModel,
+                statusProgress,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        // Optional Stage 2: Load MDX-Net ONNX model once if KI vocal suppression is selected
+        using MdxVocalSeparator? mdxSeparator = options.VocalSuppression == VocalSuppressionMode.MdxNetInstHq5
+            ? MdxVocalSeparator.Load(await AiModelManager.EnsureMdxInstHq5ModelAsync(statusProgress, cancellationToken).ConfigureAwait(false))
+            : null;
+
+        AutoSyncResult result;
+        if (options.Precision == AutoSyncPrecision.Ultra && masterDurationSec >= 60.0 && masterDurationSec <= 5400.0)
+        {
+            result = await AnalyzeUltraFullTrackAsync(
                 primarySource,
                 primaryAudioTrack,
                 additionalSource,
                 additionalAudioTrack,
                 masterDurationSec,
                 additionalDurationSec,
-                stretchMode,
-                suppressVocals,
+                options,
+                mdxSeparator,
+                whisperResult,
+                statusProgress,
+                cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            result = await AnalyzeStandardAsync(
+                primarySource,
+                primaryAudioTrack,
+                additionalSource,
+                additionalAudioTrack,
+                masterDurationSec,
+                additionalDurationSec,
+                options,
+                mdxSeparator,
+                whisperResult,
                 statusProgress,
                 cancellationToken).ConfigureAwait(false);
         }
 
-        return await AnalyzeStandardAsync(
-            primarySource,
-            primaryAudioTrack,
-            additionalSource,
-            additionalAudioTrack,
-            masterDurationSec,
-            additionalDurationSec,
-            stretchMode,
-            suppressVocals,
-            statusProgress,
-            cancellationToken).ConfigureAwait(false);
+        return whisperResult is null
+            ? result
+            : result with
+            {
+                Summary = $"{whisperResult.Summary}\n{result.Summary}",
+                DetectedLanguages = whisperResult.DetectedLanguages
+            };
     }
 
     internal static string? BuildVocalSuppressionFilter(MediaTrack track, bool suppressVocals)
@@ -152,38 +229,40 @@ public sealed class AutoSyncAnalyzer
         MediaTrack additionalAudioTrack,
         double masterDurationSec,
         double additionalDurationSec,
-        StretchMode stretchMode,
-        bool suppressVocals,
+        AutoSyncOptions options,
+        MdxVocalSeparator? mdxSeparator,
+        WhisperJumpAnalysisResult? whisperResult,
         IProgress<string>? statusProgress,
         CancellationToken cancellationToken)
     {
-        string? primaryFilter = BuildVocalSuppressionFilter(primaryAudioTrack, suppressVocals);
-        string? secondaryFilter = BuildVocalSuppressionFilter(additionalAudioTrack, suppressVocals);
-        string modeSuffix = suppressVocals ? " · Ohne Stimmen" : string.Empty;
+        StretchMode stretchMode = options.StretchMode;
+        bool useFfmpegFilter = options.VocalSuppression == VocalSuppressionMode.FfmpegFilter;
+        bool useFullTrackMdx = mdxSeparator is not null && options.SeparateFullTrackWithAi;
 
-        statusProgress?.Report($"Lese Zusatz-Audiospur (8 kHz Mono{modeSuffix}) für globale Korrelation…");
-        short[] fullSecondaryPcm = await FfmpegPcmReader.ReadMonoS16Async(
-            _ffmpegPath,
-            additionalSource.FilePath,
-            additionalAudioTrack.StreamIndex,
-            0.0,
-            additionalDurationSec,
-            AnalysisSampleRate,
-            cancellationToken,
-            secondaryFilter).ConfigureAwait(false);
+        string? primaryFilter = BuildVocalSuppressionFilter(primaryAudioTrack, useFfmpegFilter);
+        string? secondaryFilter = BuildVocalSuppressionFilter(additionalAudioTrack, useFfmpegFilter);
+        string modeSuffix = options.VocalSuppression switch
+        {
+            VocalSuppressionMode.FfmpegFilter => " · Ohne Stimmen (FFmpeg)",
+            VocalSuppressionMode.MdxNetInstHq5 => " · Ohne Stimmen (KI Inst_HQ_5)",
+            _ => string.Empty
+        };
 
-        if (suppressVocals && !HasAudibleSignal(fullSecondaryPcm))
+        statusProgress?.Report($"Lese Zusatz-Audiospur ({(useFullTrackMdx ? "44.1 kHz KI M&E" : "8 kHz Mono")}{modeSuffix})…");
+        short[] fullSecondaryPcm = useFullTrackMdx
+            ? await ExtractSeparatedMono8kAsync(
+                additionalSource.FilePath, additionalAudioTrack.StreamIndex, 0.0, additionalDurationSec,
+                mdxSeparator!, cancellationToken).ConfigureAwait(false)
+            : await FfmpegPcmReader.ReadMonoS16Async(
+                _ffmpegPath, additionalSource.FilePath, additionalAudioTrack.StreamIndex, 0.0,
+                additionalDurationSec, AnalysisSampleRate, cancellationToken, secondaryFilter).ConfigureAwait(false);
+
+        if (useFfmpegFilter && !HasAudibleSignal(fullSecondaryPcm))
         {
             secondaryFilter = "bandreject=f=1100:t=h:w=1600";
             fullSecondaryPcm = await FfmpegPcmReader.ReadMonoS16Async(
-                _ffmpegPath,
-                additionalSource.FilePath,
-                additionalAudioTrack.StreamIndex,
-                0.0,
-                additionalDurationSec,
-                AnalysisSampleRate,
-                cancellationToken,
-                secondaryFilter).ConfigureAwait(false);
+                _ffmpegPath, additionalSource.FilePath, additionalAudioTrack.StreamIndex, 0.0,
+                additionalDurationSec, AnalysisSampleRate, cancellationToken, secondaryFilter).ConfigureAwait(false);
         }
 
         double[] fullSecondaryLowEnv = BuildLowpassLogRmsEnvelope(fullSecondaryPcm, CoarseEnvelopeRateHz, 250.0);
@@ -214,28 +293,20 @@ public sealed class AutoSyncAnalyzer
 
             statusProgress?.Report($"Extrahiere Master-Anker {i + 1}/{anchorFractions.Length} ({fraction * 100:0} %{modeSuffix})…");
 
-            short[] masterPcm = await FfmpegPcmReader.ReadMonoS16Async(
-                _ffmpegPath,
-                primarySource.FilePath,
-                primaryAudioTrack.StreamIndex,
-                masterStart,
-                snippetDurationSec,
-                AnalysisSampleRate,
-                cancellationToken,
-                primaryFilter).ConfigureAwait(false);
+            short[] masterPcm = useFullTrackMdx
+                ? await ExtractSeparatedMono8kAsync(
+                    primarySource.FilePath, primaryAudioTrack.StreamIndex, masterStart, snippetDurationSec,
+                    mdxSeparator!, cancellationToken).ConfigureAwait(false)
+                : await FfmpegPcmReader.ReadMonoS16Async(
+                    _ffmpegPath, primarySource.FilePath, primaryAudioTrack.StreamIndex, masterStart,
+                    snippetDurationSec, AnalysisSampleRate, cancellationToken, primaryFilter).ConfigureAwait(false);
 
-            if (suppressVocals && i == 0 && !HasAudibleSignal(masterPcm))
+            if (useFfmpegFilter && i == 0 && !HasAudibleSignal(masterPcm))
             {
                 primaryFilter = "bandreject=f=1100:t=h:w=1600";
                 masterPcm = await FfmpegPcmReader.ReadMonoS16Async(
-                    _ffmpegPath,
-                    primarySource.FilePath,
-                    primaryAudioTrack.StreamIndex,
-                    masterStart,
-                    snippetDurationSec,
-                    AnalysisSampleRate,
-                    cancellationToken,
-                    primaryFilter).ConfigureAwait(false);
+                    _ffmpegPath, primarySource.FilePath, primaryAudioTrack.StreamIndex, masterStart,
+                    snippetDurationSec, AnalysisSampleRate, cancellationToken, primaryFilter).ConfigureAwait(false);
             }
 
             masterAnchorPcms.Add((masterStart, masterPcm));
@@ -248,38 +319,32 @@ public sealed class AutoSyncAnalyzer
         statusProgress?.Report("Berechne Mehrpunkt-FFT-Kreuzkorrelation…");
 
         List<double> candidateStretches = BuildCandidateStretchFactors(
-            primarySource,
-            additionalSource,
-            masterDurationSec,
-            additionalDurationSec);
+            primarySource, additionalSource, masterDurationSec, additionalDurationSec);
 
         AutoSyncResult lowResult = EvaluateCandidatesFromEnvelopes(
-            masterLowEnvelopes,
-            secondaryLowEnvelopes,
-            candidateStretches,
-            CoarseEnvelopeRateHz,
-            stretchMode,
+            masterLowEnvelopes, secondaryLowEnvelopes, candidateStretches, CoarseEnvelopeRateHz, stretchMode,
             consistencyToleranceMs: 220.0);
-
         AutoSyncResult fullResult = EvaluateCandidatesFromEnvelopes(
-            masterFullEnvelopes,
-            secondaryFullEnvelopes,
-            candidateStretches,
-            CoarseEnvelopeRateHz,
-            stretchMode,
+            masterFullEnvelopes, secondaryFullEnvelopes, candidateStretches, CoarseEnvelopeRateHz, stretchMode,
             consistencyToleranceMs: 220.0);
 
         AutoSyncResult coarse = SelectBestCoarseResult(lowResult, fullResult);
+        double coarseOffset = coarse.RecommendedSync.OffsetMs;
+        if (whisperResult is { Corridors.Count: > 0 } && coarse.ConfidenceScore < 0.35)
+        {
+            coarseOffset = whisperResult.Corridors[0].EstimatedOffsetMs;
+        }
 
         statusProgress?.Report("Verfeinere Offset auf 5 ms Genauigkeit…");
-        double fineOffsetMs = RefineFineOffsetForAnchors(
-            masterAnchorPcms,
-            fullSecondaryPcm,
-            coarse.Anchors,
-            coarse.RecommendedSync.OffsetMs,
-            coarse.RecommendedSync.StretchFactor,
-            additionalDurationSec,
-            EnvelopeRateHz);
+        double fineOffsetMs = mdxSeparator is not null && !useFullTrackMdx
+            ? await RefineAnchorsWithMdxAsync(
+                primarySource, primaryAudioTrack, additionalSource, additionalAudioTrack,
+                coarse.Anchors.ToList(), coarseOffset, coarse.RecommendedSync.StretchFactor,
+                additionalDurationSec, EnvelopeRateHz, mdxSeparator, statusProgress, cancellationToken).ConfigureAwait(false)
+            : RefineFineOffsetForAnchors(
+                masterAnchorPcms, fullSecondaryPcm, coarse.Anchors, coarseOffset,
+                coarse.RecommendedSync.StretchFactor, additionalDurationSec, EnvelopeRateHz,
+                useFullBand: useFullTrackMdx);
 
         double finalStretch = coarse.RecommendedSync.StretchFactor;
         var finalSync = new SyncSettings(
@@ -298,65 +363,71 @@ public sealed class AutoSyncAnalyzer
         MediaTrack additionalAudioTrack,
         double masterDurationSec,
         double additionalDurationSec,
-        StretchMode stretchMode,
-        bool suppressVocals,
+        AutoSyncOptions options,
+        MdxVocalSeparator? mdxSeparator,
+        WhisperJumpAnalysisResult? whisperResult,
         IProgress<string>? statusProgress,
         CancellationToken cancellationToken)
     {
-        string? primaryFilter = BuildVocalSuppressionFilter(primaryAudioTrack, suppressVocals);
-        string? secondaryFilter = BuildVocalSuppressionFilter(additionalAudioTrack, suppressVocals);
-        string modeSuffix = suppressVocals ? " (Ohne Stimmen)" : string.Empty;
+        StretchMode stretchMode = options.StretchMode;
+        bool useFfmpegFilter = options.VocalSuppression == VocalSuppressionMode.FfmpegFilter;
+        bool useFullTrackMdx = mdxSeparator is not null && options.SeparateFullTrackWithAi;
 
-        statusProgress?.Report($"Extrem-Präzise{modeSuffix}: Lese beide 8-kHz-Audiospuren parallel…");
-
-        Task<short[]> primaryTask = FfmpegPcmReader.ReadMonoS16Async(
-            _ffmpegPath,
-            primarySource.FilePath,
-            primaryAudioTrack.StreamIndex,
-            0.0,
-            masterDurationSec,
-            AnalysisSampleRate,
-            cancellationToken,
-            primaryFilter);
-
-        Task<short[]> secondaryTask = FfmpegPcmReader.ReadMonoS16Async(
-            _ffmpegPath,
-            additionalSource.FilePath,
-            additionalAudioTrack.StreamIndex,
-            0.0,
-            additionalDurationSec,
-            AnalysisSampleRate,
-            cancellationToken,
-            secondaryFilter);
-
-        short[][] pcms = await Task.WhenAll(primaryTask, secondaryTask).ConfigureAwait(false);
-        short[] fullMasterPcm = pcms[0];
-        short[] fullSecondaryPcm = pcms[1];
-
-        if (suppressVocals && !HasAudibleSignal(fullMasterPcm))
+        string? primaryFilter = BuildVocalSuppressionFilter(primaryAudioTrack, useFfmpegFilter);
+        string? secondaryFilter = BuildVocalSuppressionFilter(additionalAudioTrack, useFfmpegFilter);
+        string modeSuffix = options.VocalSuppression switch
         {
-            fullMasterPcm = await FfmpegPcmReader.ReadMonoS16Async(
-                _ffmpegPath,
-                primarySource.FilePath,
-                primaryAudioTrack.StreamIndex,
-                0.0,
-                masterDurationSec,
-                AnalysisSampleRate,
-                cancellationToken,
-                "bandreject=f=1100:t=h:w=1600").ConfigureAwait(false);
+            VocalSuppressionMode.FfmpegFilter => " (Ohne Stimmen · FFmpeg)",
+            VocalSuppressionMode.MdxNetInstHq5 when useFullTrackMdx => " (KI Inst_HQ_5 · Ganze Spur)",
+            VocalSuppressionMode.MdxNetInstHq5 => " (KI Inst_HQ_5 · Anker)",
+            _ => string.Empty
+        };
+
+        short[] fullMasterPcm;
+        short[] fullSecondaryPcm;
+
+        if (useFullTrackMdx)
+        {
+            string gpuLabel = mdxSeparator!.IsGpuAccelerated ? "DirectML GPU" : "CPU";
+            statusProgress?.Report($"Extrem-Präzise{modeSuffix}: Entferne Stimmen komplett via {gpuLabel} (Hauptspur)…");
+            fullMasterPcm = await ExtractSeparatedMono8kAsync(
+                primarySource.FilePath, primaryAudioTrack.StreamIndex, 0.0, masterDurationSec,
+                mdxSeparator, cancellationToken).ConfigureAwait(false);
+
+            statusProgress?.Report($"Extrem-Präzise{modeSuffix}: Entferne Stimmen komplett via {gpuLabel} (Zusatzspur)…");
+            fullSecondaryPcm = await ExtractSeparatedMono8kAsync(
+                additionalSource.FilePath, additionalAudioTrack.StreamIndex, 0.0, additionalDurationSec,
+                mdxSeparator, cancellationToken).ConfigureAwait(false);
         }
-
-        if (suppressVocals && !HasAudibleSignal(fullSecondaryPcm))
+        else
         {
-            fullSecondaryPcm = await FfmpegPcmReader.ReadMonoS16Async(
-                _ffmpegPath,
-                additionalSource.FilePath,
-                additionalAudioTrack.StreamIndex,
-                0.0,
-                additionalDurationSec,
-                AnalysisSampleRate,
-                cancellationToken,
-                "bandreject=f=1100:t=h:w=1600").ConfigureAwait(false);
+            statusProgress?.Report($"Extrem-Präzise{modeSuffix}: Lese beide 8-kHz-Audiospuren parallel…");
+
+            Task<short[]> primaryTask = FfmpegPcmReader.ReadMonoS16Async(
+                _ffmpegPath, primarySource.FilePath, primaryAudioTrack.StreamIndex, 0.0,
+                masterDurationSec, AnalysisSampleRate, cancellationToken, primaryFilter);
+
+            Task<short[]> secondaryTask = FfmpegPcmReader.ReadMonoS16Async(
+                _ffmpegPath, additionalSource.FilePath, additionalAudioTrack.StreamIndex, 0.0,
+                additionalDurationSec, AnalysisSampleRate, cancellationToken, secondaryFilter);
+
+            short[][] pcms = await Task.WhenAll(primaryTask, secondaryTask).ConfigureAwait(false);
+            fullMasterPcm = pcms[0];
+            fullSecondaryPcm = pcms[1];
+
+            if (useFfmpegFilter && !HasAudibleSignal(fullMasterPcm))
+            {
+                fullMasterPcm = await FfmpegPcmReader.ReadMonoS16Async(
+                    _ffmpegPath, primarySource.FilePath, primaryAudioTrack.StreamIndex, 0.0,
+                    masterDurationSec, AnalysisSampleRate, cancellationToken, "bandreject=f=1100:t=h:w=1600").ConfigureAwait(false);
+            }
+
+            if (useFfmpegFilter && !HasAudibleSignal(fullSecondaryPcm))
+            {
+                fullSecondaryPcm = await FfmpegPcmReader.ReadMonoS16Async(
+                    _ffmpegPath, additionalSource.FilePath, additionalAudioTrack.StreamIndex, 0.0,
+                    additionalDurationSec, AnalysisSampleRate, cancellationToken, "bandreject=f=1100:t=h:w=1600").ConfigureAwait(false);
+            }
         }
 
         statusProgress?.Report($"Extrem-Präzise{modeSuffix}: Bestimme exakten Tempo-/FPS-Faktor…");
@@ -426,6 +497,7 @@ public sealed class AutoSyncAnalyzer
             gridStepSec: 6.0,
             windowSec: 20.0,
             corridorHalfSec: 45.0,
+            whisperResult?.Corridors,
             cancellationToken);
 
         // Pass 3: Detect piecewise segments & refine each segment at 500 Hz (< 2 ms)
@@ -440,32 +512,46 @@ public sealed class AutoSyncAnalyzer
         }
 
         var refinedOffsets = new List<(double StartMs, double FineOffsetMs)>(segments.Count);
-        foreach ((double startMs, double segCoarseOffsetMs, List<AnchorSyncMatch> segAnchors) in segments)
+        for (int segIdx = 0; segIdx < segments.Count; segIdx++)
         {
+            (double startMs, double segCoarseOffsetMs, List<AnchorSyncMatch> segAnchors) = segments[segIdx];
             List<AnchorSyncMatch> topSegAnchors = segAnchors
                 .OrderByDescending(a => a.ZScore * (0.5 + a.NormalizedCorrelation))
                 .Take(6)
                 .ToList();
 
-            var segMasterPcms = new List<(double MasterStartSec, short[] Pcm)>(topSegAnchors.Count);
-            foreach (AnchorSyncMatch a in topSegAnchors)
+            double fineOffset;
+            if (mdxSeparator is not null && !useFullTrackMdx)
             {
-                int pcmStart = (int)(a.MasterTimeSeconds * AnalysisSampleRate);
-                int pcmLen = Math.Min(20 * AnalysisSampleRate, fullMasterPcm.Length - pcmStart);
-                if (pcmLen > AnalysisSampleRate * 4)
-                {
-                    segMasterPcms.Add((a.MasterTimeSeconds, fullMasterPcm.AsSpan(pcmStart, pcmLen).ToArray()));
-                }
+                statusProgress?.Report($"Extrem-Präzise (KI Inst_HQ_5): Verfeinere Segment {segIdx + 1}/{segments.Count} auf 2 ms…");
+                fineOffset = await RefineAnchorsWithMdxAsync(
+                    primarySource, primaryAudioTrack, additionalSource, additionalAudioTrack,
+                    topSegAnchors, segCoarseOffsetMs, stretch, additionalDurationSec,
+                    UltraFineEnvelopeRateHz, mdxSeparator, statusProgress, cancellationToken).ConfigureAwait(false);
             }
+            else
+            {
+                var segMasterPcms = new List<(double MasterStartSec, short[] Pcm)>(topSegAnchors.Count);
+                foreach (AnchorSyncMatch a in topSegAnchors)
+                {
+                    int pcmStart = (int)(a.MasterTimeSeconds * AnalysisSampleRate);
+                    int pcmLen = Math.Min(20 * AnalysisSampleRate, fullMasterPcm.Length - pcmStart);
+                    if (pcmLen > AnalysisSampleRate * 4)
+                    {
+                        segMasterPcms.Add((a.MasterTimeSeconds, fullMasterPcm.AsSpan(pcmStart, pcmLen).ToArray()));
+                    }
+                }
 
-            double fineOffset = RefineFineOffsetForAnchors(
-                segMasterPcms,
-                fullSecondaryPcm,
-                topSegAnchors,
-                segCoarseOffsetMs,
-                stretch,
-                additionalDurationSec,
-                UltraFineEnvelopeRateHz);
+                fineOffset = RefineFineOffsetForAnchors(
+                    segMasterPcms,
+                    fullSecondaryPcm,
+                    topSegAnchors,
+                    segCoarseOffsetMs,
+                    stretch,
+                    additionalDurationSec,
+                    UltraFineEnvelopeRateHz,
+                    useFullBand: useFullTrackMdx);
+            }
 
             refinedOffsets.Add((startMs, Math.Round(fineOffset, 1)));
         }
@@ -504,6 +590,7 @@ public sealed class AutoSyncAnalyzer
         double gridStepSec,
         double windowSec,
         double corridorHalfSec,
+        IReadOnlyList<WhisperCorridorHint>? whisperCorridors,
         CancellationToken ct)
     {
         int windowBins = (int)(windowSec * CoarseEnvelopeRateHz);
@@ -519,28 +606,66 @@ public sealed class AutoSyncAnalyzer
                 break;
             }
 
-            double expectedScaledPosSec = mStart - (centerOffsetMs / 1000.0);
-            int expectedBin = (int)(expectedScaledPosSec * CoarseEnvelopeRateHz);
+            ReadOnlySpan<double> refSlice = masterEnv25.AsSpan(mBinStart, windowBins);
+            AnchorSyncMatch? bestMatch = EvaluateCorridorSlice(
+                refSlice, secondaryScaled25, mStart, windowBins, corridorHalfBins, stretch, centerOffsetMs);
 
-            int sBinStart = Math.Max(0, expectedBin - corridorHalfBins);
-            int sBinEnd = Math.Min(secondaryScaled25.Length, expectedBin + windowBins + corridorHalfBins);
-            if (sBinEnd - sBinStart <= windowBins + 10)
+            // If Stage 1 Whisper detected a large offset corridor covering mStart (> 25s away), evaluate it too!
+            if (whisperCorridors is { Count: > 0 })
             {
-                continue;
+                WhisperCorridorHint? hint = whisperCorridors.FirstOrDefault(c =>
+                    mStart >= c.MasterStartSec - 15.0 &&
+                    mStart <= c.MasterEndSec + 15.0 &&
+                    Math.Abs(c.EstimatedOffsetMs - centerOffsetMs) > 25_000.0);
+                if (hint is not null)
+                {
+                    AnchorSyncMatch? whisperMatch = EvaluateCorridorSlice(
+                        refSlice, secondaryScaled25, mStart, windowBins, corridorHalfBins, stretch, hint.EstimatedOffsetMs);
+                    if (whisperMatch is not null &&
+                        (bestMatch is null ||
+                         whisperMatch.ZScore * (0.5 + whisperMatch.NormalizedCorrelation) >
+                         bestMatch.ZScore * (0.5 + bestMatch.NormalizedCorrelation)))
+                    {
+                        bestMatch = whisperMatch;
+                    }
+                }
             }
 
-            ReadOnlySpan<double> refSlice = masterEnv25.AsSpan(mBinStart, windowBins);
-            ReadOnlySpan<double> searchSlice = secondaryScaled25.AsSpan(sBinStart, sBinEnd - sBinStart);
-
-            (int bestLocalIdx, double ncc, double z) = FastFft.FindBestNormalizedMatch(refSlice, searchSlice);
-            double matchedScaledSec = (sBinStart + bestLocalIdx) / (double)CoarseEnvelopeRateHz;
-            double matchedSrcSec = matchedScaledSec / stretch;
-            double offsetMs = (mStart - matchedScaledSec) * 1000.0;
-
-            matches.Add(new AnchorSyncMatch(mStart, matchedSrcSec, offsetMs, ncc, z));
+            if (bestMatch is not null)
+            {
+                matches.Add(bestMatch);
+            }
         }
 
         return matches;
+    }
+
+    private static AnchorSyncMatch? EvaluateCorridorSlice(
+        ReadOnlySpan<double> refSlice,
+        double[] secondaryScaled25,
+        double mStart,
+        int windowBins,
+        int corridorHalfBins,
+        double stretch,
+        double centerOffsetMs)
+    {
+        double expectedScaledPosSec = mStart - (centerOffsetMs / 1000.0);
+        int expectedBin = (int)(expectedScaledPosSec * CoarseEnvelopeRateHz);
+
+        int sBinStart = Math.Max(0, expectedBin - corridorHalfBins);
+        int sBinEnd = Math.Min(secondaryScaled25.Length, expectedBin + windowBins + corridorHalfBins);
+        if (sBinEnd - sBinStart <= windowBins + 10)
+        {
+            return null;
+        }
+
+        ReadOnlySpan<double> searchSlice = secondaryScaled25.AsSpan(sBinStart, sBinEnd - sBinStart);
+        (int bestLocalIdx, double ncc, double z) = FastFft.FindBestNormalizedMatch(refSlice, searchSlice);
+        double matchedScaledSec = (sBinStart + bestLocalIdx) / (double)CoarseEnvelopeRateHz;
+        double matchedSrcSec = matchedScaledSec / stretch;
+        double offsetMs = (mStart - matchedScaledSec) * 1000.0;
+
+        return new AnchorSyncMatch(mStart, matchedSrcSec, offsetMs, ncc, z);
     }
 
     internal static List<(double StartMs, double CoarseOffsetMs, List<AnchorSyncMatch> SegmentAnchors)> SegmentDenseMatches(
@@ -990,6 +1115,99 @@ public sealed class AutoSyncAnalyzer
         return score;
     }
 
+    private async Task<short[]> ExtractSeparatedMono8kAsync(
+        string filePath,
+        int streamIndex,
+        double startSec,
+        double durationSec,
+        MdxVocalSeparator separator,
+        CancellationToken cancellationToken)
+    {
+        float[] stereo44k = await FfmpegPcmReader.ReadStereoF32Async(
+            _ffmpegPath,
+            filePath,
+            streamIndex,
+            startSec,
+            durationSec,
+            MdxVocalSeparator.ModelSampleRate,
+            cancellationToken).ConfigureAwait(false);
+
+        return await separator.SeparateToMono8kAsync(stereo44k, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<double> RefineAnchorsWithMdxAsync(
+        MediaSource primarySource,
+        MediaTrack primaryAudioTrack,
+        MediaSource additionalSource,
+        MediaTrack additionalAudioTrack,
+        IReadOnlyList<AnchorSyncMatch> anchors,
+        double coarseOffsetMs,
+        double stretch,
+        double additionalDurationSec,
+        int fineRateHz,
+        MdxVocalSeparator separator,
+        IProgress<string>? statusProgress,
+        CancellationToken cancellationToken)
+    {
+        var weightedOffsets = new List<(double OffsetMs, double Weight)>();
+
+        for (int i = 0; i < anchors.Count; i++)
+        {
+            AnchorSyncMatch anchor = anchors[i];
+            if (Math.Abs(anchor.MeasuredOffsetMsAtAnchor - coarseOffsetMs) > 600.0)
+            {
+                continue;
+            }
+
+            const double snippetSec = 20.0;
+            double masterStart = Math.Max(0.0, anchor.MasterTimeSeconds);
+            double expectedSrcStart = (masterStart - (coarseOffsetMs / 1000.0)) / stretch;
+            double searchMarginSec = 1.5;
+            double srcStart = Math.Max(0.0, expectedSrcStart - searchMarginSec);
+            double srcEnd = Math.Min(additionalDurationSec, expectedSrcStart + (snippetSec / stretch) + searchMarginSec);
+            double srcDur = srcEnd - srcStart;
+            if (srcDur < 4.0)
+            {
+                continue;
+            }
+
+            statusProgress?.Report($"KI Inst_HQ_5: Entvoce Anker {i + 1}/{anchors.Count} für 2-ms-Abgleich…");
+
+            Task<short[]> cleanMasterTask = ExtractSeparatedMono8kAsync(
+                primarySource.FilePath, primaryAudioTrack.StreamIndex, masterStart, snippetSec, separator, cancellationToken);
+            Task<short[]> cleanSecTask = ExtractSeparatedMono8kAsync(
+                additionalSource.FilePath, additionalAudioTrack.StreamIndex, srcStart, srcDur, separator, cancellationToken);
+
+            short[] cleanMaster = await cleanMasterTask.ConfigureAwait(false);
+            short[] cleanSec = await cleanSecTask.ConfigureAwait(false);
+
+            double[] refFine = BuildLogRmsEnvelope(cleanMaster, fineRateHz);
+            double[] secFine = BuildLogRmsEnvelope(cleanSec, fineRateHz);
+            double[] secScaled = ResampleEnvelope(secFine, stretch);
+
+            if (secScaled.Length <= refFine.Length)
+            {
+                continue;
+            }
+
+            (_, double subSampleIdx, double ncc, double z) = FastFft.FindBestNormalizedMatchSubSample(refFine, secScaled);
+            if (z >= 2.2 && ncc >= 0.15)
+            {
+                double matchedSrcSec = srcStart + ((subSampleIdx / fineRateHz) / stretch);
+                double fineOffsetMs = (masterStart - (matchedSrcSec * stretch)) * 1000.0;
+                weightedOffsets.Add((fineOffsetMs, z * ncc));
+            }
+        }
+
+        if (weightedOffsets.Count == 0)
+        {
+            return coarseOffsetMs;
+        }
+
+        weightedOffsets.Sort((a, b) => a.OffsetMs.CompareTo(b.OffsetMs));
+        return weightedOffsets[weightedOffsets.Count / 2].OffsetMs;
+    }
+
     private static double RefineFineOffsetForAnchors(
         IReadOnlyList<(double MasterStartSec, short[] Pcm)> masterAnchors,
         short[] fullSecondaryPcm,
@@ -997,7 +1215,8 @@ public sealed class AutoSyncAnalyzer
         double coarseOffsetMs,
         double stretch,
         double additionalDurationSec,
-        int fineRateHz)
+        int fineRateHz,
+        bool useFullBand = false)
     {
         var weightedOffsets = new List<(double OffsetMs, double Weight)>();
 
@@ -1022,8 +1241,12 @@ public sealed class AutoSyncAnalyzer
                 continue;
             }
 
-            double[] refFine = BuildLowpassLogRmsEnvelope(masterPcm, fineRateHz, cutoffHz: 450.0);
-            double[] secFine = BuildLowpassLogRmsEnvelope(fullSecondaryPcm.AsSpan(startSample, endSample - startSample), fineRateHz, cutoffHz: 450.0);
+            double[] refFine = useFullBand
+                ? BuildLogRmsEnvelope(masterPcm, fineRateHz)
+                : BuildLowpassLogRmsEnvelope(masterPcm, fineRateHz, cutoffHz: 450.0);
+            double[] secFine = useFullBand
+                ? BuildLogRmsEnvelope(fullSecondaryPcm.AsSpan(startSample, endSample - startSample), fineRateHz)
+                : BuildLowpassLogRmsEnvelope(fullSecondaryPcm.AsSpan(startSample, endSample - startSample), fineRateHz, cutoffHz: 450.0);
             double[] secScaled = ResampleEnvelope(secFine, stretch);
 
             if (secScaled.Length <= refFine.Length)

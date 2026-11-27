@@ -1,6 +1,9 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using AutoDubber.Desktop.ViewModels;
 
@@ -14,6 +17,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = _viewModel;
+        _viewModel.ConfirmActionAsync = ShowConfirmDialogAsync;
 
         VideoView.PlayerReady += player => _viewModel.AttachPlayer(player);
         VideoView.PlayerUnavailable += msg => _viewModel.ReportPlayerUnavailable(msg);
@@ -200,5 +204,51 @@ public partial class MainWindow : Window
             .Where(path => !string.IsNullOrWhiteSpace(path))
             .Cast<string>()
             .ToArray();
+    }
+
+    private async Task<bool> ShowConfirmDialogAsync(string title, string message)
+    {
+        var tcs = new TaskCompletionSource<bool>();
+        var yesBtn = new Button { Content = "Ja, übernehmen", Padding = new Thickness(12, 6) };
+        var noBtn = new Button { Content = "Nein", Padding = new Thickness(12, 6) };
+
+        var dialog = new Window
+        {
+            Title = title,
+            Width = 460,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = new SolidColorBrush(Color.Parse("#1E1F24")),
+            Content = new StackPanel
+            {
+                Margin = new Thickness(16),
+                Spacing = 14,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = message,
+                        TextWrapping = TextWrapping.Wrap,
+                        FontSize = 13,
+                        Foreground = Brushes.White
+                    },
+                    new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        Spacing = 8,
+                        Children = { noBtn, yesBtn }
+                    }
+                }
+            }
+        };
+
+        yesBtn.Click += (_, _) => { tcs.TrySetResult(true); dialog.Close(); };
+        noBtn.Click += (_, _) => { tcs.TrySetResult(false); dialog.Close(); };
+        dialog.Closed += (_, _) => tcs.TrySetResult(false);
+
+        await dialog.ShowDialog(this);
+        return await tcs.Task;
     }
 }

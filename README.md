@@ -32,11 +32,11 @@ Tests ausführen:
 dotnet test
 ```
 
-## Release-Build / Packaging
+## Release-Build / Single-EXE Packaging
 
 ```bash
-# Windows (x64)
-dotnet publish src/AutoDubber.Desktop/AutoDubber.Desktop.csproj -c Release -r win-x64 --self-contained false
+# Windows Single-File (1 einzelne EXE, inkl. .NET Runtime, libmpv, DirectML & Whisper Vulkan; ffmpeg/ffprobe im PATH)
+dotnet publish src/AutoDubber.Desktop/AutoDubber.Desktop.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
 
 # Linux (x64, setzt ffmpeg + libmpv.so.2 im System voraus)
 dotnet publish src/AutoDubber.Desktop/AutoDubber.Desktop.csproj -c Release -r linux-x64 --self-contained false
@@ -44,6 +44,8 @@ dotnet publish src/AutoDubber.Desktop/AutoDubber.Desktop.csproj -c Release -r li
 # macOS (Apple Silicon, setzt ffmpeg + brew mpv voraus)
 dotnet publish src/AutoDubber.Desktop/AutoDubber.Desktop.csproj -c Release -r osx-arm64 --self-contained false
 ```
+
+> KI-Modelle (`UVR-MDX-NET-Inst_HQ_5.onnx`, `ggml-small.bin` / `ggml-base.bin`) werden nicht in die `.exe` gepackt, sondern bei der ersten Nutzung einmalig nach `%LOCALAPPDATA%\AutoDubber\models` geladen.
 
 ## Projektstruktur
 

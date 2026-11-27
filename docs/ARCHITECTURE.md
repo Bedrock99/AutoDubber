@@ -98,7 +98,7 @@ AutoDubber.slnx
 │   ├── AutoDubber.Core/              # Plattformunabhängige Medien- & Pipeline-Logik
 │   │   ├── Models/MediaModels.cs     # DubProject, MediaSource, MediaTrack, OutputTrackConfig, SyncSettings
 │   │   ├── Tools/ToolLocator.cs      # Auflösung & Fähigkeitsprüfung von ffmpeg/ffprobe aus PATH
-│   │   ├── Sync/                      # SyncMath.cs, FfmpegPcmReader.cs, AudioWaveformExtractor.cs, FastFft.cs, AutoSyncAnalyzer.cs
+│   │   ├── Sync/                      # SyncMath, FfmpegPcmReader, AudioWaveformExtractor, FastFft, AutoSyncAnalyzer, AiModelManager, LanguageCodeMapper, MdxVocalSeparator, WhisperJumpAnalyzer
 │   │   ├── Inspection/FFprobeInspector.cs # Stream-, FPS-, Kapitel-, Disposition- & Tag-Analyse
 │   │   ├── Serialization/ProjectSerializer.cs # Projekt-Speichern/Laden (.autodubber.json)
 │   │   ├── Subtitles/SubtitleTimeTransformer.cs # SRT & ASS/SSA Timecode-Transformation
