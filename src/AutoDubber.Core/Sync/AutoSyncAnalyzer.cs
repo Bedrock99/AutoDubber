@@ -69,7 +69,8 @@ public sealed class AutoSyncAnalyzer
         StretchMode stretchMode = StretchMode.SpeedAndPitch,
         IProgress<string>? statusProgress = null,
         CancellationToken cancellationToken = default,
-        AutoSyncPrecision precision = AutoSyncPrecision.Standard)
+        AutoSyncPrecision precision = AutoSyncPrecision.Standard,
+        bool suppressVocals = false)
     {
         ArgumentNullException.ThrowIfNull(primarySource);
         ArgumentNullException.ThrowIfNull(primaryAudioTrack);
@@ -98,6 +99,7 @@ public sealed class AutoSyncAnalyzer
                 masterDurationSec,
                 additionalDurationSec,
                 stretchMode,
+                suppressVocals,
                 statusProgress,
                 cancellationToken).ConfigureAwait(false);
         }
@@ -110,8 +112,37 @@ public sealed class AutoSyncAnalyzer
             masterDurationSec,
             additionalDurationSec,
             stretchMode,
+            suppressVocals,
             statusProgress,
             cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static string? BuildVocalSuppressionFilter(MediaTrack track, bool suppressVocals)
+    {
+        if (!suppressVocals)
+        {
+            return null;
+        }
+
+        // For stereo or surround (>=2 ch), L-R cancels center-panned dialogue while keeping stereo M&E/SFX.
+        // For mono (1 ch), notch out the dominant vocal formant band (300..1900 Hz).
+        return (track.Channels ?? 1) >= 2
+            ? "pan=mono|c0=c0-c1"
+            : "bandreject=f=1100:t=h:w=1600";
+    }
+
+    private static bool HasAudibleSignal(short[] pcm)
+    {
+        if (pcm.Length == 0) return false;
+        int step = Math.Max(1, pcm.Length / 4096);
+        for (int i = 0; i < pcm.Length; i += step)
+        {
+            if (Math.Abs((int)pcm[i]) >= 16)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private async Task<AutoSyncResult> AnalyzeStandardAsync(
@@ -122,10 +153,15 @@ public sealed class AutoSyncAnalyzer
         double masterDurationSec,
         double additionalDurationSec,
         StretchMode stretchMode,
+        bool suppressVocals,
         IProgress<string>? statusProgress,
         CancellationToken cancellationToken)
     {
-        statusProgress?.Report("Lese Zusatz-Audiospur (8 kHz Mono) für globale Korrelation…");
+        string? primaryFilter = BuildVocalSuppressionFilter(primaryAudioTrack, suppressVocals);
+        string? secondaryFilter = BuildVocalSuppressionFilter(additionalAudioTrack, suppressVocals);
+        string modeSuffix = suppressVocals ? " · Ohne Stimmen" : string.Empty;
+
+        statusProgress?.Report($"Lese Zusatz-Audiospur (8 kHz Mono{modeSuffix}) für globale Korrelation…");
         short[] fullSecondaryPcm = await FfmpegPcmReader.ReadMonoS16Async(
             _ffmpegPath,
             additionalSource.FilePath,
@@ -133,7 +169,22 @@ public sealed class AutoSyncAnalyzer
             0.0,
             additionalDurationSec,
             AnalysisSampleRate,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            secondaryFilter).ConfigureAwait(false);
+
+        if (suppressVocals && !HasAudibleSignal(fullSecondaryPcm))
+        {
+            secondaryFilter = "bandreject=f=1100:t=h:w=1600";
+            fullSecondaryPcm = await FfmpegPcmReader.ReadMonoS16Async(
+                _ffmpegPath,
+                additionalSource.FilePath,
+                additionalAudioTrack.StreamIndex,
+                0.0,
+                additionalDurationSec,
+                AnalysisSampleRate,
+                cancellationToken,
+                secondaryFilter).ConfigureAwait(false);
+        }
 
         double[] fullSecondaryLowEnv = BuildLowpassLogRmsEnvelope(fullSecondaryPcm, CoarseEnvelopeRateHz, 250.0);
         double[] fullSecondaryFullEnv = BuildLogRmsEnvelope(fullSecondaryPcm, CoarseEnvelopeRateHz);
@@ -161,7 +212,7 @@ public sealed class AutoSyncAnalyzer
                 0.0,
                 Math.Max(0.0, masterDurationSec - snippetDurationSec));
 
-            statusProgress?.Report($"Extrahiere Master-Anker {i + 1}/{anchorFractions.Length} ({fraction * 100:0} %)…");
+            statusProgress?.Report($"Extrahiere Master-Anker {i + 1}/{anchorFractions.Length} ({fraction * 100:0} %{modeSuffix})…");
 
             short[] masterPcm = await FfmpegPcmReader.ReadMonoS16Async(
                 _ffmpegPath,
@@ -170,7 +221,22 @@ public sealed class AutoSyncAnalyzer
                 masterStart,
                 snippetDurationSec,
                 AnalysisSampleRate,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                primaryFilter).ConfigureAwait(false);
+
+            if (suppressVocals && i == 0 && !HasAudibleSignal(masterPcm))
+            {
+                primaryFilter = "bandreject=f=1100:t=h:w=1600";
+                masterPcm = await FfmpegPcmReader.ReadMonoS16Async(
+                    _ffmpegPath,
+                    primarySource.FilePath,
+                    primaryAudioTrack.StreamIndex,
+                    masterStart,
+                    snippetDurationSec,
+                    AnalysisSampleRate,
+                    cancellationToken,
+                    primaryFilter).ConfigureAwait(false);
+            }
 
             masterAnchorPcms.Add((masterStart, masterPcm));
             masterLowEnvelopes.Add((masterStart, BuildLowpassLogRmsEnvelope(masterPcm, CoarseEnvelopeRateHz, 250.0)));
@@ -233,10 +299,15 @@ public sealed class AutoSyncAnalyzer
         double masterDurationSec,
         double additionalDurationSec,
         StretchMode stretchMode,
+        bool suppressVocals,
         IProgress<string>? statusProgress,
         CancellationToken cancellationToken)
     {
-        statusProgress?.Report("Extrem-Präzise: Lese beide 8-kHz-Audiospuren parallel…");
+        string? primaryFilter = BuildVocalSuppressionFilter(primaryAudioTrack, suppressVocals);
+        string? secondaryFilter = BuildVocalSuppressionFilter(additionalAudioTrack, suppressVocals);
+        string modeSuffix = suppressVocals ? " (Ohne Stimmen)" : string.Empty;
+
+        statusProgress?.Report($"Extrem-Präzise{modeSuffix}: Lese beide 8-kHz-Audiospuren parallel…");
 
         Task<short[]> primaryTask = FfmpegPcmReader.ReadMonoS16Async(
             _ffmpegPath,
@@ -245,7 +316,8 @@ public sealed class AutoSyncAnalyzer
             0.0,
             masterDurationSec,
             AnalysisSampleRate,
-            cancellationToken);
+            cancellationToken,
+            primaryFilter);
 
         Task<short[]> secondaryTask = FfmpegPcmReader.ReadMonoS16Async(
             _ffmpegPath,
@@ -254,13 +326,40 @@ public sealed class AutoSyncAnalyzer
             0.0,
             additionalDurationSec,
             AnalysisSampleRate,
-            cancellationToken);
+            cancellationToken,
+            secondaryFilter);
 
         short[][] pcms = await Task.WhenAll(primaryTask, secondaryTask).ConfigureAwait(false);
         short[] fullMasterPcm = pcms[0];
         short[] fullSecondaryPcm = pcms[1];
 
-        statusProgress?.Report("Extrem-Präzise: Bestimme exakten Tempo-/FPS-Faktor…");
+        if (suppressVocals && !HasAudibleSignal(fullMasterPcm))
+        {
+            fullMasterPcm = await FfmpegPcmReader.ReadMonoS16Async(
+                _ffmpegPath,
+                primarySource.FilePath,
+                primaryAudioTrack.StreamIndex,
+                0.0,
+                masterDurationSec,
+                AnalysisSampleRate,
+                cancellationToken,
+                "bandreject=f=1100:t=h:w=1600").ConfigureAwait(false);
+        }
+
+        if (suppressVocals && !HasAudibleSignal(fullSecondaryPcm))
+        {
+            fullSecondaryPcm = await FfmpegPcmReader.ReadMonoS16Async(
+                _ffmpegPath,
+                additionalSource.FilePath,
+                additionalAudioTrack.StreamIndex,
+                0.0,
+                additionalDurationSec,
+                AnalysisSampleRate,
+                cancellationToken,
+                "bandreject=f=1100:t=h:w=1600").ConfigureAwait(false);
+        }
+
+        statusProgress?.Report($"Extrem-Präzise{modeSuffix}: Bestimme exakten Tempo-/FPS-Faktor…");
 
         double[] masterLow25 = BuildLowpassLogRmsEnvelope(fullMasterPcm, CoarseEnvelopeRateHz, 250.0);
         double[] secondaryLow25 = BuildLowpassLogRmsEnvelope(fullSecondaryPcm, CoarseEnvelopeRateHz, 250.0);

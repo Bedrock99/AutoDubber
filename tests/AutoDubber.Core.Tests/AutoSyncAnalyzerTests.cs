@@ -309,4 +309,17 @@ public sealed class AutoSyncAnalyzerTests
         Assert.InRange(segments[1].StartMs, 113_300.0, 114_700.0);
         Assert.InRange(segments[1].CoarseOffsetMs, 1740.0, 1760.0);
     }
+
+    [Fact]
+    public void BuildVocalSuppressionFilter_SelectsStereoCenterCancelOrMonoNotch()
+    {
+        var stereoTrack = new MediaTrack(
+            0, 0, MediaTrackType.Audio, "aac", null, null, "eng", null,
+            null, null, null, null, 48000, Channels: 2, "stereo", null, null, new TrackDisposition());
+        var monoTrack = stereoTrack with { Channels = 1, ChannelLayout = "mono" };
+
+        Assert.Null(AutoSyncAnalyzer.BuildVocalSuppressionFilter(stereoTrack, suppressVocals: false));
+        Assert.Equal("pan=mono|c0=c0-c1", AutoSyncAnalyzer.BuildVocalSuppressionFilter(stereoTrack, suppressVocals: true));
+        Assert.Equal("bandreject=f=1100:t=h:w=1600", AutoSyncAnalyzer.BuildVocalSuppressionFilter(monoTrack, suppressVocals: true));
+    }
 }

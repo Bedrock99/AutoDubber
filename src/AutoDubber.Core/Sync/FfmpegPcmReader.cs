@@ -16,7 +16,8 @@ internal static class FfmpegPcmReader
         double startSeconds,
         double durationSeconds,
         int sampleRate,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? audioFilter = null)
     {
         using var process = new Process
         {
@@ -47,6 +48,11 @@ internal static class FfmpegPcmReader
         process.StartInfo.ArgumentList.Add("-vn");
         process.StartInfo.ArgumentList.Add("-sn");
         process.StartInfo.ArgumentList.Add("-dn");
+        if (!string.IsNullOrWhiteSpace(audioFilter))
+        {
+            process.StartInfo.ArgumentList.Add("-af");
+            process.StartInfo.ArgumentList.Add(audioFilter);
+        }
         process.StartInfo.ArgumentList.Add("-ac");
         process.StartInfo.ArgumentList.Add("1");
         process.StartInfo.ArgumentList.Add("-ar");

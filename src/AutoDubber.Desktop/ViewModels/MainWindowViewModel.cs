@@ -103,6 +103,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private bool _useUltraPrecisionSync = true;
 
     [ObservableProperty]
+    private bool _suppressVocalsForAutoSync;
+
+    [ObservableProperty]
     private string _autoSyncResultText = string.Empty;
 
     [ObservableProperty]
@@ -531,7 +534,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 additionalAudio,
                 mode,
                 progress,
-                precision: precision);
+                precision: precision,
+                suppressVocals: SuppressVocalsForAutoSync);
 
             SelectedAdditionalSource.ApplySyncSilently(result.RecommendedSync);
             AutoSyncResultText = result.Summary;
@@ -692,6 +696,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     public async Task SaveProjectAsync(string filePath)
     {
+        foreach (AdditionalSourceViewModel add in AdditionalSources)
+        {
+            add.EnsureModelSynced();
+        }
+
         var audioOptions = new AudioExportOptions(SelectedAudioCodec, SelectedAudioBitrateKbps);
         await ProjectSerializer.SaveToFileAsync(filePath, _project, audioOptions, CopyChapters, OutputMkvPath);
         CurrentProjectPath = Path.GetFullPath(filePath);

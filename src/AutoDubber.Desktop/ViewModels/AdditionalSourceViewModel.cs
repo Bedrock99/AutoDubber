@@ -210,11 +210,11 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
         _suppressNotification = true;
         try
         {
-            Model.Sync = sync;
+            RebuildSegments(sync);
             OffsetMs = sync.OffsetMs;
             StretchFactor = sync.StretchFactor;
             PreservePitch = sync.StretchMode == StretchMode.PreservePitch;
-            RebuildSegments(sync);
+            Model.Sync = sync;
             OnPropertyChanged(nameof(ActiveOffsetMs));
         }
         finally
@@ -222,6 +222,8 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
             _suppressNotification = false;
         }
     }
+
+    public void EnsureModelSynced() => CommitSync(notifyListeners: false);
 
     public SyncSegmentItemViewModel AddCutPoint(double masterStartMs)
     {
@@ -331,8 +333,13 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
         CommitSync();
     }
 
-    private void CommitSync()
+    private void CommitSync(bool notifyListeners = true)
     {
+        if (_suppressNotification && notifyListeners)
+        {
+            return;
+        }
+
         double validStretch = StretchFactor > 0 && double.IsFinite(StretchFactor) ? StretchFactor : 1.0;
         double validBaseOffset = Segments.Count > 0 && double.IsFinite(Segments[0].OffsetMs)
             ? Segments[0].OffsetMs
@@ -352,7 +359,7 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
             StretchMode: PreservePitch ? StretchMode.PreservePitch : StretchMode.SpeedAndPitch,
             CutPoints: cuts is { Count: > 0 } ? cuts : null);
 
-        if (!_suppressNotification)
+        if (notifyListeners && !_suppressNotification)
         {
             _onSyncChanged(this);
         }
