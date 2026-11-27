@@ -85,6 +85,86 @@ public sealed class BatchWorkflowTests
     }
 
     [Fact]
+    public void ApplyTrackRules_DisablesUnmatchedExtraTracks_AndPreservesRuleOrder()
+    {
+        var ep1Prim = CreateMockSource(true, 1);
+        var ep1Dub = CreateMockSource(false, 2);
+        var templateProject = new DubProject();
+        templateProject.SetPrimarySource(ep1Prim);
+        templateProject.AddAdditionalSource(ep1Dub);
+
+        IReadOnlyList<BatchTrackRule> rules = EpisodeMatcher.ExtractTrackRules(templateProject);
+
+        // Episode 2 has an extra enabled subtitle stream on Primary that did not exist in Episode 1
+        var ep2Prim = CreateMockSource(true, 10) with
+        {
+            Tracks = [
+                .. CreateMockSource(true, 10).Tracks,
+                new MediaTrack(2, 0, MediaTrackType.Subtitle, "subrip", null, null, "eng", "English Sub", null, null, null, null, null, null, null, null, null, new TrackDisposition(IsDefault: true))
+            ]
+        };
+        var ep2Dub = CreateMockSource(false, 20);
+        var ep2Project = new DubProject();
+        ep2Project.SetPrimarySource(ep2Prim);
+        ep2Project.AddAdditionalSource(ep2Dub);
+
+        EpisodeMatcher.ApplyTrackRules(ep2Project, rules);
+
+        OutputTrackConfig extraSub = ep2Project.OutputTracks.Single(t => t.SourceId == ep2Prim.Id && t.SourceStreamIndex == 2);
+        Assert.False(extraSub.IsEnabled);
+        Assert.False(extraSub.IsDefault);
+    }
+
+    [Fact]
+    public async Task SelectPrimaryFileAsync_PrefersMkvH264Master_OverSlightlyLargerGermanXvidAvi()
+    {
+        ToolEnvironmentInfo env = await ToolLocator.ProbeEnvironmentAsync();
+        if (!env.IsReady)
+        {
+            return;
+        }
+
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"autodubber_batch_pri_{Guid.NewGuid():N}");
+        string epDir = Path.Combine(tempRoot, "s01e02");
+        Directory.CreateDirectory(epDir);
+
+        try
+        {
+            string masterMkv = Path.Combine(epDir, "02 The Secret.mkv");
+            string germanAvi = Path.Combine(epDir, "Show.S01E02.German.dTV.XviD-GRP.avi");
+
+            await RunFfmpegAsync(env.FfmpegPath!, [
+                "-y", "-f", "lavfi", "-i", "testsrc=size=632x472:rate=24:duration=1",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", masterMkv
+            ]);
+
+            await RunFfmpegAsync(env.FfmpegPath!, [
+                "-y", "-f", "lavfi", "-i", "testsrc=size=640x480:rate=25:duration=1",
+                "-f", "lavfi", "-i", "sine=frequency=660:duration=1",
+                "-c:v", "mpeg4", "-c:a", "mp3", germanAvi
+            ]);
+
+            IReadOnlyList<BatchQueueItem> queue = await EpisodeMatcher.ScanSeasonDirectoryAsync(tempRoot);
+            Assert.Single(queue);
+            Assert.Equal(masterMkv, queue[0].PrimaryFilePath);
+
+            // Also verify PipelineSpec emits -fflags +genpts for legacy .avi inputs
+            var compiler = new MediaPipelineCompiler();
+            var project = new DubProject();
+            project.SetPrimarySource(CreateMockSource(true, 1) with { FilePath = germanAvi });
+            PipelineSpec spec = compiler.Compile(project, new PipelineCompileOptions(tempRoot));
+            IReadOnlyList<string> args = spec.BuildFfmpegArguments(Path.Combine(tempRoot, "out.mkv"));
+            int genIdx = args.ToList().IndexOf("+genpts");
+            Assert.True(genIdx > 0 && args[genIdx - 1] == "-fflags");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task BatchQueueRunner_ScansEpisodeSubfoldersAndExportsTwoEpisodesSequentially()
     {
         ToolEnvironmentInfo env = await ToolLocator.ProbeEnvironmentAsync();

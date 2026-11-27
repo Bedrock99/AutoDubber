@@ -470,9 +470,9 @@
       </TabItem>
 
       <TabItem Header="{Binding BatchTabHeader}">
-        <Grid RowDefinitions="Auto,*,Auto" RowSpacing="10">
+        <Grid RowDefinitions="Auto,*,Auto,200" RowSpacing="4">
           <!-- Batch Setup & Rules -->
-          <Border Grid.Row="0" Padding="12" CornerRadius="6" Background="#18191E" BorderThickness="1" BorderBrush="#33FFFFFF">
+          <Border Grid.Row="0" Margin="0,0,0,4" Padding="12" CornerRadius="6" Background="#18191E" BorderThickness="1" BorderBrush="#33FFFFFF">
             <StackPanel Spacing="8">
               <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="8">
                 <Button Grid.Column="0"
@@ -575,10 +575,19 @@
             </Grid>
           </Border>
 
-          <!-- Batch Actions, Progress & Log -->
-          <Border Grid.Row="2" Padding="10" CornerRadius="6" Background="#18191E" BorderThickness="1" BorderBrush="#33FFFFFF">
-            <StackPanel Spacing="8">
-              <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
+          <!-- Resizable Splitter between Queue List and Bottom Progress/Log -->
+          <GridSplitter Grid.Row="2"
+                        ResizeDirection="Rows"
+                        Height="6"
+                        Margin="0,2"
+                        CornerRadius="3"
+                        Background="#282B36"
+                        HorizontalAlignment="Stretch" />
+
+          <!-- Batch Actions, Progress & Resizable Log -->
+          <Border Grid.Row="3" Padding="10" CornerRadius="6" Background="#18191E" BorderThickness="1" BorderBrush="#33FFFFFF" MinHeight="140">
+            <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
+              <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
                 <Button Grid.Column="0" Content="Alle an" Padding="8,4" FontSize="12" Command="{Binding Batch.SelectAllCommand}">
                   <Button.CommandParameter><x:Boolean>True</x:Boolean></Button.CommandParameter>
                 </Button>
@@ -602,19 +611,23 @@
                         Command="{Binding Batch.StartExportQueueCommand}" />
               </Grid>
 
-              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+              <Grid Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="10">
                 <ProgressBar Grid.Column="0" Minimum="0" Maximum="100" Value="{Binding Batch.OverallProgressPercent}" Height="8" VerticalAlignment="Center" />
                 <TextBlock Grid.Column="1" Text="{Binding Batch.BatchStatusText}" FontSize="12" Opacity="0.9" />
               </Grid>
 
-              <TextBox Text="{Binding Batch.BatchLogText}"
+              <TextBox x:Name="BatchLogTextBox"
+                       Grid.Row="2"
+                       Text="{Binding Batch.BatchLogText}"
                        IsReadOnly="True"
                        AcceptsReturn="True"
-                       Height="96"
+                       VerticalContentAlignment="Top"
+                       ScrollViewer.VerticalScrollBarVisibility="Auto"
+                       ScrollViewer.HorizontalScrollBarVisibility="Auto"
                        Watermark="Batch-Protokoll…"
                        FontFamily="Consolas,Monospace"
                        FontSize="11" />
-            </StackPanel>
+            </Grid>
           </Border>
         </Grid>
       </TabItem>

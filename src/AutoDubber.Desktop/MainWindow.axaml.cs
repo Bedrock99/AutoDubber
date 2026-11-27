@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -5,6 +6,8 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using AutoDubber.Desktop.ViewModels;
 
 namespace AutoDubber.Desktop;
@@ -32,6 +35,23 @@ public partial class MainWindow : Window
         AdditionalDropZone.AddHandler(DragDrop.DropEvent, OnAdditionalDrop);
 
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
+
+        _viewModel.Batch.PropertyChanged += OnBatchViewModelPropertyChanged;
+    }
+
+    private void OnBatchViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(BatchQueueViewModel.BatchLogText))
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                BatchLogTextBox.CaretIndex = BatchLogTextBox.Text?.Length ?? 0;
+                BatchLogTextBox.GetVisualDescendants()
+                    .OfType<ScrollViewer>()
+                    .FirstOrDefault()
+                    ?.ScrollToEnd();
+            }, DispatcherPriority.Background);
+        }
     }
 
     private async void OnWindowKeyDown(object? sender, KeyEventArgs e)

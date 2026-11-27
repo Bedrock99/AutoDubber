@@ -844,6 +844,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             else if (!string.IsNullOrWhiteSpace(item.ExistingProjectPath) && File.Exists(item.ExistingProjectPath) && Batch.PreferExistingEpisodeProjects)
             {
                 (project, audioOpts, copyChapters, _) = await ProjectSerializer.LoadFromFileAsync(item.ExistingProjectPath);
+                BatchProjectTemplate template = BuildBatchTemplate();
+                if (template.TrackRules.Count > 0)
+                {
+                    EpisodeMatcher.ApplyTrackRules(project, template.TrackRules);
+                    audioOpts = template.AudioOptions;
+                    copyChapters = template.CopyChapters;
+                }
             }
             else
             {

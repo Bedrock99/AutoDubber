@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using AutoDubber.Core.Inspection;
 using AutoDubber.Core.Models;
+using AutoDubber.Core.Serialization;
 
 namespace AutoDubber.Core.Batch;
 
@@ -14,11 +15,6 @@ public static partial class EpisodeMatcher
     {
         ".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".webm"
     };
-
-    private static readonly string[] GermanHintTokens =
-    [
-        "german", "deutsch", "ger", "deu", ".de.", "_de_", "dub"
-    ];
 
     /// <summary>
     /// Scans a season root directory supporting both per-episode subfolders (e.g. s01e01/, s08e01/)
@@ -209,9 +205,12 @@ public static partial class EpisodeMatcher
             reordered.Add(match.Config);
         }
 
-        // Preserve any extra streams present in this episode cleanly at the end
+        // Any extra streams in this episode not covered by template rules stay disabled
         foreach (var remaining in indexedTracks.Where(t => !usedIds.Contains(t.Config.Id)))
         {
+            remaining.Config.IsEnabled = false;
+            remaining.Config.IsDefault = false;
+            remaining.Config.IsForced = false;
             reordered.Add(remaining.Config);
         }
 
@@ -262,25 +261,52 @@ public static partial class EpisodeMatcher
         foreach (string path in candidates)
         {
             long score = 0;
+            string? videoCodec = null;
+            long pixels = 0;
             try
             {
                 MediaSource src = await inspector.InspectAsync(path, isPrimary: false, ct).ConfigureAwait(false);
                 MediaTrack? vid = src.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Video);
-                long pixels = (long)(vid?.Width ?? 0) * (vid?.Height ?? 0);
-                score += pixels * 100;
+                pixels = (long)(vid?.Width ?? 0) * (vid?.Height ?? 0);
+                videoCodec = vid?.CodecName;
             }
             catch
             {
                 // Fall back to filename + file size heuristics if ffprobe fails on one file
             }
 
-            string lowerName = Path.GetFileName(path).ToLowerInvariant();
-            if (lowerName.Contains("2160p")) score += 8_000_000;
-            else if (lowerName.Contains("1080p")) score += 2_000_000;
-            if (GermanHintTokens.Any(tok => lowerName.Contains(tok))) score -= 500_000;
-            if (path.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase)) score += 100_000;
-            if (path.EndsWith(".avi", StringComparison.OrdinalIgnoreCase)) score -= 200_000;
-            score += Math.Clamp(new FileInfo(path).Length / (1024 * 1024), 0, 50_000);
+            string fileName = Path.GetFileName(path);
+            string lowerName = fileName.ToLowerInvariant();
+
+            // Weight major resolution tiers strongly without letting small SD autocrop diffs override container/dub hints
+            if (pixels >= 3840L * 1600 || lowerName.Contains("2160p")) score += 50_000_000;
+            else if (pixels >= 1920L * 800 || lowerName.Contains("1080p")) score += 30_000_000;
+            else if (pixels >= 1280L * 540 || lowerName.Contains("720p")) score += 15_000_000;
+            else if (pixels > 0) score += 5_000_000 + (pixels / 100);
+
+            if (GermanDubTokenRegex().IsMatch(fileName)) score -= 10_000_000;
+
+            if (path.EndsWith(".mkv", StringComparison.OrdinalIgnoreCase)) score += 3_000_000;
+            else if (path.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".m4v", StringComparison.OrdinalIgnoreCase)) score += 1_500_000;
+            else if (path.EndsWith(".avi", StringComparison.OrdinalIgnoreCase)) score -= 3_000_000;
+
+            if (videoCodec is not null)
+            {
+                if (videoCodec.Equals("hevc", StringComparison.OrdinalIgnoreCase) ||
+                    videoCodec.Equals("av1", StringComparison.OrdinalIgnoreCase) ||
+                    videoCodec.Equals("h264", StringComparison.OrdinalIgnoreCase) ||
+                    videoCodec.Equals("vp9", StringComparison.OrdinalIgnoreCase))
+                {
+                    score += 2_000_000;
+                }
+                else if (videoCodec.Equals("mpeg4", StringComparison.OrdinalIgnoreCase) ||
+                         videoCodec.Equals("msmpeg4", StringComparison.OrdinalIgnoreCase))
+                {
+                    score -= 2_000_000;
+                }
+            }
+
+            score += Math.Clamp(new FileInfo(path).Length / (1024 * 1024), 0, 5_000) * 100;
 
             scored.Add((path, score));
         }
@@ -303,13 +329,40 @@ public static partial class EpisodeMatcher
             return null;
         }
 
-        string primary = await SelectPrimaryFileAsync(mediaFiles, inspector, ct).ConfigureAwait(false);
-        List<string> additional = mediaFiles
-            .Where(f => !string.Equals(f, primary, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-
         string? existingProject = Directory.EnumerateFiles(episodeDir, "*.autodubber.json")
             .FirstOrDefault();
+
+        string? primary = null;
+        List<string>? additional = null;
+
+        if (existingProject is not null)
+        {
+            try
+            {
+                (DubProject savedProj, _, _, _) = await ProjectSerializer.LoadFromFileAsync(existingProject, ct).ConfigureAwait(false);
+                if (savedProj.PrimarySource is not null && File.Exists(savedProj.PrimarySource.FilePath))
+                {
+                    primary = savedProj.PrimarySource.FilePath;
+                    additional = savedProj.AdditionalSources
+                        .Select(a => a.Source.FilePath)
+                        .Where(File.Exists)
+                        .ToList();
+                }
+            }
+            catch
+            {
+                // Ignore corrupt project file during directory scan and fall back to auto detection
+            }
+        }
+
+        if (primary is null)
+        {
+            primary = await SelectPrimaryFileAsync(mediaFiles, inspector, ct).ConfigureAwait(false);
+            additional = mediaFiles
+                .Where(f => !string.Equals(f, primary, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+        additional ??= [];
 
         string dirName = Path.GetFileName(episodeDir);
         string epDisplay = ExtractEpisodeKey(dirName)
@@ -393,4 +446,7 @@ public static partial class EpisodeMatcher
 
     [GeneratedRegex(@"^(?<e>\d{1,3})[\s._-]+")]
     private static partial Regex LeadingNumRegex();
+
+    [GeneratedRegex(@"(^|[\s._\-\[\(])(german|deutsch|ger|deu|dl|dub|dubbed)([\s._\-\]\)]|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex GermanDubTokenRegex();
 }

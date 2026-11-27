@@ -175,6 +175,14 @@ public sealed class BatchQueueRunner
             report(10, "Lade gespeichertes Episoden-Projekt…");
             (DubProject loaded, AudioExportOptions loadedAudio, bool loadedChapters, _) =
                 await ProjectSerializer.LoadFromFileAsync(item.ExistingProjectPath, ct).ConfigureAwait(false);
+
+            if (template.TrackRules.Count > 0)
+            {
+                EpisodeMatcher.ApplyTrackRules(loaded, template.TrackRules);
+                loadedAudio = template.AudioOptions;
+                loadedChapters = template.CopyChapters;
+            }
+
             onLogLine?.Invoke($"[{item.DisplayName}] Projekt geladen: {Path.GetFileName(item.ExistingProjectPath)}");
             return (loaded, loadedAudio, loadedChapters);
         }

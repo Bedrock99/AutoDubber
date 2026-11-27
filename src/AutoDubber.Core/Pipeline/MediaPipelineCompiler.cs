@@ -106,6 +106,13 @@ public sealed record PipelineSpec(
 
         foreach (PipelineInput input in Inputs)
         {
+            // Legacy AVI streams (e.g. XviD with B-frames) can omit packet PTS; generate missing PTS for Matroska muxing
+            if (input.FilePath.EndsWith(".avi", StringComparison.OrdinalIgnoreCase))
+            {
+                args.Add("-fflags");
+                args.Add("+genpts");
+            }
+
             if (input.SeekBeforeInput is { TotalSeconds: > 0.0005 } seek)
             {
                 args.Add("-ss");

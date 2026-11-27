@@ -142,4 +142,4 @@ Letzte Aktualisierung: **2026-11-27**
      - Real-Scan-Prüfung mit `EpisodeMatcher.ScanSeasonDirectoryAsync` gegen `files/Sample.Series` (`39` Episoden `S01E01`–`S03E12` inkl. `s01e01/project.autodubber.json`) und `files/Racing Docs` (`8` Episoden `S08E01`–`S08E08`, jeweils `2160p HEVC-GRP` als Hauptdatei + `1080p GERMAN` als Zusatzdatei).
 - **Verifiziert**:
   - `dotnet build AutoDubber.slnx` mit `0` Warnungen und `0` Fehlern.
-  - `dotnet test AutoDubber.slnx` mit `46/46` bestandenen Tests.
+  - `dotnet test AutoDubber.slnx` mit `48/48` bestandenen Tests.
