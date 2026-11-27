@@ -18,7 +18,12 @@ public enum AutoSyncPrecision
     /// Deep full-track scan: parallel PCM decode, stretch identification, dense 6-second grid FFT scan,
     /// automatic change-point cut localization on quiet pauses, and 500 Hz (2 ms) parabolic sub-sample refinement per segment.
     /// </summary>
-    Ultra
+    Ultra,
+
+    /// <summary>
+    /// Extra-dense 3-second grid scan with wide ±120 s search corridor and 500 Hz refinement.
+    /// </summary>
+    Deep
 }
 
 public enum VocalSuppressionMode
@@ -154,7 +159,7 @@ public sealed class AutoSyncAnalyzer
             : null;
 
         AutoSyncResult result;
-        if (options.Precision == AutoSyncPrecision.Ultra && masterDurationSec >= 60.0 && masterDurationSec <= 5400.0)
+        if (options.Precision is AutoSyncPrecision.Ultra or AutoSyncPrecision.Deep && masterDurationSec >= 60.0 && masterDurationSec <= 5400.0)
         {
             result = await AnalyzeUltraFullTrackAsync(
                 primarySource,
@@ -483,8 +488,10 @@ public sealed class AutoSyncAnalyzer
         double stretch = winningCoarse.RecommendedSync.StretchFactor;
         double baseCoarseOffsetMs = winningCoarse.RecommendedSync.OffsetMs;
 
-        // Pass 2: Dense 6-second grid scan across entire episode within ±45s corridor
-        statusProgress?.Report("Extrem-Präzise: Scanne 6-Sekunden-Raster & lokalisiere Schnitte…");
+        // Pass 2: Dense grid scan across entire episode (Ultra: 6s step / ±45s; Deep: 3s step / ±120s)
+        double gridStepSec = options.Precision == AutoSyncPrecision.Deep ? 3.0 : 6.0;
+        double corridorHalfSec = options.Precision == AutoSyncPrecision.Deep ? 120.0 : 45.0;
+        statusProgress?.Report($"Extrem-Präzise: Scanne {gridStepSec:0}-Sekunden-Raster & lokalisiere Schnitte…");
         double[] mGridEnv = useLowpass ? masterLow25 : masterFull25;
         double[] sScaledEnv = ResampleEnvelope(useLowpass ? secondaryLow25 : secondaryFull25, stretch);
 
@@ -494,9 +501,9 @@ public sealed class AutoSyncAnalyzer
             masterDurationSec,
             stretch,
             baseCoarseOffsetMs,
-            gridStepSec: 6.0,
+            gridStepSec: gridStepSec,
             windowSec: 20.0,
-            corridorHalfSec: 45.0,
+            corridorHalfSec: corridorHalfSec,
             whisperResult?.Corridors,
             cancellationToken);
 

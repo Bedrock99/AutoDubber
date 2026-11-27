@@ -100,7 +100,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private bool _isAnalyzingSync;
 
     [ObservableProperty]
-    private bool _useUltraPrecisionSync = true;
+    private FftModeOption _selectedFftMode = new(AutoSyncPrecision.Ultra, "500 Hz · 6s-Raster (empfohlen)");
 
     [ObservableProperty]
     private bool _useWhisperStage1;
@@ -127,6 +127,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         new(VocalSuppressionMode.MdxNetInstHq5, "KI: MDX-Net Inst_HQ_5 (~56 MB)"),
         new(VocalSuppressionMode.FfmpegFilter, "Non-AI: FFmpeg (L-R / Sprachband)"),
         new(VocalSuppressionMode.None, "Aus (Original-Audio)")
+    ];
+
+    public IReadOnlyList<FftModeOption> AvailableFftModes { get; } =
+    [
+        new(AutoSyncPrecision.Ultra, "500 Hz · 6s-Raster (empfohlen)"),
+        new(AutoSyncPrecision.Deep, "500 Hz · 3s-Raster · ±120s (Tiefenscan)"),
+        new(AutoSyncPrecision.Standard, "200 Hz · 5 Anker (Schnell)")
     ];
 
     partial void OnSelectedVocalFilterChanged(VocalFilterOption value) =>
@@ -539,9 +546,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
 
         IsAnalyzingSync = true;
-        AutoSyncResultText = UseUltraPrecisionSync
-            ? "Extrem-Präzise FFT-Analyse läuft (kann einige Sekunden dauern)…"
-            : "Analysiere Audio-Ankerpunkte (8 kHz FFT)…";
+        AutoSyncResultText = SelectedFftMode.Precision == AutoSyncPrecision.Standard
+            ? "Analysiere Audio-Ankerpunkte (200 Hz FFT)…"
+            : "Extrem-Präzise FFT-Analyse läuft (kann einige Sekunden dauern)…";
         StatusText = "Auto-Sync läuft…";
 
         try
@@ -551,12 +558,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 ? StretchMode.PreservePitch
                 : StretchMode.SpeedAndPitch;
 
-            AutoSyncPrecision precision = UseUltraPrecisionSync
-                ? AutoSyncPrecision.Ultra
-                : AutoSyncPrecision.Standard;
-
             var options = new AutoSyncOptions(
-                Precision: precision,
+                Precision: SelectedFftMode.Precision,
                 VocalSuppression: SelectedVocalFilter.Mode,
                 SeparateFullTrackWithAi: SeparateFullTrackWithAi,
                 UseWhisperStage1: UseWhisperStage1,
@@ -1316,6 +1319,11 @@ public sealed record WhisperModelOption(WhisperModelSize Size, string Label)
 }
 
 public sealed record VocalFilterOption(VocalSuppressionMode Mode, string Label)
+{
+    public override string ToString() => Label;
+}
+
+public sealed record FftModeOption(AutoSyncPrecision Precision, string Label)
 {
     public override string ToString() => Label;
 }

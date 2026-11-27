@@ -159,43 +159,55 @@
                   <Button Grid.Column="2" Content="Zurücksetzen" Padding="8,3" Command="{Binding ResetSyncCommand}" />
                 </Grid>
 
-                <!-- Stufe 1: Optional Whisper for large scene jumps & auto language detection -->
-                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                  <CheckBox Grid.Column="0"
-                            Content="Stufe 1: Große Sprünge per Whisper (KI)"
+                <!-- 3-stufige Auswahl: alle ComboBoxen exakt gleich ausgerichtet und gleich breit -->
+                <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="165,*,96" ColumnSpacing="8" RowSpacing="5">
+                  <!-- Stufe 1: Whisper -->
+                  <CheckBox Grid.Row="0" Grid.Column="0"
+                            Content="Stufe 1 (Whisper):"
                             IsChecked="{Binding UseWhisperStage1}"
                             FontSize="11"
-                            ToolTip.Tip="Erkennt per lokalem Whisper auch große Szenenschnitte/fehlende Intros (> 45 s) in allen Sprachen und schlägt fehlende Sprach-Tags vor" />
-                  <ComboBox Grid.Column="1"
+                            VerticalAlignment="Center"
+                            ToolTip.Tip="Optional: erkennt per lokalem Whisper auch große Szenenschnitte/fehlende Intros (&gt; 45 s) in allen Sprachen und schlägt fehlende Sprach-Tags vor" />
+                  <ComboBox Grid.Row="0" Grid.Column="1"
                             ItemsSource="{Binding AvailableWhisperModels}"
                             SelectedItem="{Binding SelectedWhisperModel}"
                             IsEnabled="{Binding UseWhisperStage1}"
                             FontSize="11"
                             Padding="6,2"
-                            HorizontalAlignment="Left"
-                            MinWidth="185" />
-                </Grid>
+                            HorizontalAlignment="Stretch" />
 
-                <!-- Stufe 2: FFT precision + Vocal suppression mode + Full-track KI toggle -->
-                <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
-                  <CheckBox Grid.Column="0"
-                            Content="Extrem genau (500 Hz)"
-                            IsChecked="{Binding UseUltraPrecisionSync}"
-                            FontSize="11"
-                            ToolTip.Tip="Nur für das FFT: 6s-Raster über die ganze Episode + Schnitt-Lokalisierung + 500-Hz-Feinverfeinerung" />
-                  <TextBlock Grid.Column="1" Text="Stimmen:" FontSize="11" Opacity="0.8" VerticalAlignment="Center" Margin="4,0,0,0" />
-                  <ComboBox Grid.Column="2"
+                  <!-- Stufe 2: Stimmen -->
+                  <TextBlock Grid.Row="1" Grid.Column="0"
+                             Text="Stufe 2 (Stimmen):"
+                             FontSize="11"
+                             Margin="24,0,0,0"
+                             VerticalAlignment="Center" />
+                  <ComboBox Grid.Row="1" Grid.Column="1"
                             ItemsSource="{Binding AvailableVocalFilters}"
                             SelectedItem="{Binding SelectedVocalFilter}"
                             FontSize="11"
                             Padding="6,2"
                             HorizontalAlignment="Stretch" />
-                  <CheckBox Grid.Column="3"
-                            Content="KI ganze Spur"
+                  <CheckBox Grid.Row="1" Grid.Column="2"
+                            Content="Ganze Spur"
                             IsChecked="{Binding SeparateFullTrackWithAi}"
                             IsEnabled="{Binding IsAiVocalFilterSelected}"
                             FontSize="11"
-                            ToolTip.Tip="Entfernt die Stimmen über die gesamte Audiospur via MDX-Net GPU/CPU statt nur an den besten Ankerpunkten" />
+                            VerticalAlignment="Center"
+                            ToolTip.Tip="Entfernt die Stimmen über die gesamte Audiospur via KI statt nur an den besten Ankerpunkten" />
+
+                  <!-- Stufe 3: FFT -->
+                  <TextBlock Grid.Row="2" Grid.Column="0"
+                             Text="Stufe 3 (FFT):"
+                             FontSize="11"
+                             Margin="24,0,0,0"
+                             VerticalAlignment="Center" />
+                  <ComboBox Grid.Row="2" Grid.Column="1"
+                            ItemsSource="{Binding AvailableFftModes}"
+                            SelectedItem="{Binding SelectedFftMode}"
+                            FontSize="11"
+                            Padding="6,2"
+                            HorizontalAlignment="Stretch" />
                 </Grid>
 
                 <TextBlock Text="{Binding AutoSyncResultText}"
