@@ -16,16 +16,20 @@ public sealed class WaveformCompareView : Control
     public static readonly StyledProperty<float[]?> SecondaryPeaksProperty =
         AvaloniaProperty.Register<WaveformCompareView, float[]?>(nameof(SecondaryPeaks));
 
+    public static readonly StyledProperty<double[]?> CutMarkerPositionsProperty =
+        AvaloniaProperty.Register<WaveformCompareView, double[]?>(nameof(CutMarkerPositions));
+
     private static readonly IBrush BackgroundBrush = new SolidColorBrush(Color.Parse("#111318"));
     private static readonly IBrush PrimaryBrush = new SolidColorBrush(Color.FromArgb(220, 95, 165, 255));
     private static readonly IBrush SecondaryBrush = new SolidColorBrush(Color.FromArgb(220, 255, 160, 72));
     private static readonly Pen CenterAxisPen = new(new SolidColorBrush(Color.FromArgb(90, 255, 255, 255)), 1);
     private static readonly Pen PlayheadPen = new(new SolidColorBrush(Color.FromArgb(200, 255, 90, 90)), 1.5);
+    private static readonly Pen CutMarkerPen = new(new SolidColorBrush(Color.FromArgb(225, 255, 220, 80)), 1.5, new DashStyle([4, 3], 0));
     private static readonly Pen GridPen = new(new SolidColorBrush(Color.FromArgb(38, 255, 255, 255)), 1);
 
     static WaveformCompareView()
     {
-        AffectsRender<WaveformCompareView>(PrimaryPeaksProperty, SecondaryPeaksProperty);
+        AffectsRender<WaveformCompareView>(PrimaryPeaksProperty, SecondaryPeaksProperty, CutMarkerPositionsProperty);
     }
 
     public float[]? PrimaryPeaks
@@ -38,6 +42,12 @@ public sealed class WaveformCompareView : Control
     {
         get => GetValue(SecondaryPeaksProperty);
         set => SetValue(SecondaryPeaksProperty, value);
+    }
+
+    public double[]? CutMarkerPositions
+    {
+        get => GetValue(CutMarkerPositionsProperty);
+        set => SetValue(CutMarkerPositionsProperty, value);
     }
 
     public override void Render(DrawingContext context)
@@ -66,6 +76,19 @@ public sealed class WaveformCompareView : Control
 
         DrawPeaks(context, PrimaryPeaks, bounds.Width, midY, halfHeight, upward: true, PrimaryBrush);
         DrawPeaks(context, SecondaryPeaks, bounds.Width, midY, halfHeight, upward: false, SecondaryBrush);
+
+        // Cut / splice boundary markers inside visible window
+        if (CutMarkerPositions is { Length: > 0 } markers)
+        {
+            foreach (double norm in markers)
+            {
+                if (norm is >= 0.0 and <= 1.0)
+                {
+                    double x = bounds.Width * norm;
+                    context.DrawLine(CutMarkerPen, new Point(x, 0), new Point(x, bounds.Height));
+                }
+            }
+        }
 
         // Center playhead (T = current master position)
         double centerX = bounds.Width / 2.0;

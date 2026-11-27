@@ -105,15 +105,16 @@ Letzte Aktualisierung: **2026-11-27**
      - Erhalt des Play/Pause-Zustands (`IsPlaying` / `LoadUrl(..., startPaused: !IsPlaying)`): Beim Spulen (`-1s`, `+1s`, `±1 Fr`, Timeline) sowie beim Ändern von Delay/Stretch/Spuren läuft die Wiedergabe nicht mehr ungewollt los, wenn der Player pausiert ist.
      - Direkte `-1s`- und `+1s`-Buttons in der Transportleiste ergänzt.
   2. **Flüssig mitlaufende Live-Wellenform & Zoom**: `WaveformSourceCache` (100 Hz) + 30-Hz-UI-Scroll-Timer mit Hintergrund-Prefetching und wählbarer Fenstergröße (`10 s`, `30 s`, `1 min`, `2 min`); Offset-/Stretch-/Zoom-Änderungen werden direkt aus dem Cache verzögerungsfrei dargestellt.
-  3. **2-stufige Mehrpunkt-FFT-Kreuzkorrelation (`AutoSyncAnalyzer` + `FastFft`)**:
-     - Modus **Standard** (5 Anker) und **Extrem genau (500 Hz)** (`AutoSyncPrecision.Ultra`: paralleles Auslesen beider Spuren, 16 dichte Anker bei 25 Hz mit enger Cluster-Konsistenz, **500-Hz-Parabel-Sub-Sample-Interpolation** `< 2 ms`, automatische Erkennung von Werbeschnitt-Sprüngen).
-     - Verifiziert an `Sample.Series S01E01`: erkennt exakt `1.042708 (PAL 25 → 23,976 fps)`, `+8979,6 ms` / `+8262 ms` und meldet den `-718 ms` Schnitt-Sprung.
+  3. **2-stufige Mehrpunkt-FFT-Kreuzkorrelation (`AutoSyncAnalyzer` + `FastFft`) & Multi-Segment-Schnitte (`SyncCutPoint`)**:
+     - Modus **Standard** (5 Anker) und **Extrem genau (500 Hz)** (`AutoSyncPrecision.Ultra`: paralleles Auslesen beider Spuren, 16-Anker-Tempo-Bestimmung + **dichtes 6-Sekunden-Raster** über die gesamte Episode im `±45 s`-Korridor, Bestätigung stabiler Versatz-Sprünge mit automatischer Lokalisierung in die ruhigste 200-ms-Pause und **segmentweise 500-Hz-Parabel-Sub-Sample-Verfeinerung** `< 2 ms`).
+     - Verifiziert an `Sample.Series S01E01`: erkennt automatisch `1.042708 (PAL 25 → 23,976 fps)`, **2 Segmente** (`Start: +8353,7 ms` und Schnitt bei `12:58` → `+9019,9 ms`, `Δ +666,2 ms`) in ~14 s und übernimmt die `CutPoints` direkt in Projekt, Pipeline & UI.
+     - **Schnitt-Segment-Editor & Single-Pipeline-Concat**: `MainWindow` erlaubt Anzeige/Auswahl der Segmente, `[+ Schnitt]` an aktueller Playhead-Position, `Gehe zu`-Sprung, `[✕]` Löschen sowie segmentweisesOffset-Tuning (`±1s`/`±100`/`±10 ms`), gerendert als `asplit`/`atrim`/`adelay`/`concat`-Filtergraph (inkl. Schnittmarker in `WaveformCompareView` & `.autodubber.json`-Persistenz).
      - UI-Button `Auto-Sync (FFT)` + Toggle `Extrem genau (500 Hz)` sowie **`Projekt speichern (Strg+S)`** und **`Projekt speichern unter…`** in der Toolbar.
   4. **Cross-Platform-Packaging-Doku**: Publish- und Laufzeit-Anleitung für Windows, Linux und macOS in [`README.md`](../README.md) ergänzt.
-  5. **Tests**: `AutoSyncAnalyzerTests` & `AudioWaveformExtractorTests` (inkl. Cache-Slicing, Parabel-Sub-Sample-Peak, Schnitt-Erkennung, 45-Minuten-Drift-Simulation und FFmpeg-PAL-NTSC-Integrationstest).
+  5. **Tests**: `AutoSyncAnalyzerTests`, `AudioWaveformExtractorTests`, `MediaPipelineCompilerTests`, `ProjectSerializerTests` & `MkvExporterIntegrationTests` (inkl. `SegmentDenseMatches`-Stille-Snapping, `asplit`/`atrim`/`adelay`/`concat`-Export/Seek, `CutPoints`-JSON-Roundtrip und realem Multi-Segment-MKV-Export).
 - **Verifiziert**:
   - `dotnet build` mit `0` Warnungen und `0` Fehlern.
-  - `dotnet test` mit `34/34` bestandenen Tests.
+  - `dotnet test` mit `37/37` bestandenen Tests.
 
 ---
 

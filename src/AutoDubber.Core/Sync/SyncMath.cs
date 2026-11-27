@@ -32,28 +32,56 @@ public static class SyncMath
     public static double Film24ToNtsc23976Factor => Film24Fps / NtscFilmFps;
 
     /// <summary>
-    /// Converts a timestamp on the additional source timeline into the master video timeline:
-    /// T = t_src * StretchFactor + Offset.
+    /// Converts a timestamp on the additional source timeline into the master video timeline,
+    /// accounting for piecewise cut segments when present.
     /// </summary>
     public static TimeSpan ToMasterTime(TimeSpan sourceTime, SyncSettings sync)
     {
         ArgumentNullException.ThrowIfNull(sync);
         ValidateStretchFactor(sync.StretchFactor);
 
-        double masterSeconds = sourceTime.TotalSeconds * sync.StretchFactor + (sync.OffsetMs / 1000.0);
-        return TimeSpan.FromSeconds(masterSeconds);
+        if (!sync.HasCuts)
+        {
+            double masterSeconds = sourceTime.TotalSeconds * sync.StretchFactor + (sync.OffsetMs / 1000.0);
+            return TimeSpan.FromSeconds(masterSeconds);
+        }
+
+        IReadOnlyList<SyncSegment> segments = sync.GetSegments();
+        SyncSegment chosen = segments[0];
+
+        foreach (SyncSegment seg in segments)
+        {
+            double segSourceStartSec = (seg.MasterStart.TotalSeconds - (seg.OffsetMs / 1000.0)) / sync.StretchFactor;
+            if (sourceTime.TotalSeconds >= segSourceStartSec)
+            {
+                chosen = seg;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        double mappedSec = sourceTime.TotalSeconds * sync.StretchFactor + (chosen.OffsetMs / 1000.0);
+        if (chosen.MasterStart > TimeSpan.Zero && mappedSec < chosen.MasterStart.TotalSeconds)
+        {
+            mappedSec = chosen.MasterStart.TotalSeconds;
+        }
+
+        return TimeSpan.FromSeconds(mappedSec);
     }
 
     /// <summary>
     /// Converts a master video timestamp into the corresponding seek timestamp on the additional source:
-    /// t_src = (T - Offset) / StretchFactor.
+    /// t_src = (T - Offset(T)) / StretchFactor.
     /// </summary>
     public static TimeSpan ToSourceTime(TimeSpan masterTime, SyncSettings sync)
     {
         ArgumentNullException.ThrowIfNull(sync);
         ValidateStretchFactor(sync.StretchFactor);
 
-        double sourceSeconds = (masterTime.TotalSeconds - (sync.OffsetMs / 1000.0)) / sync.StretchFactor;
+        double offsetMs = sync.GetEffectiveOffsetMsAt(masterTime);
+        double sourceSeconds = (masterTime.TotalSeconds - (offsetMs / 1000.0)) / sync.StretchFactor;
         return TimeSpan.FromSeconds(sourceSeconds);
     }
 

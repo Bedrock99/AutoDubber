@@ -1,8 +1,73 @@
+using System.Collections.ObjectModel;
 using System.Globalization;
 using AutoDubber.Core.Models;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace AutoDubber.Desktop.ViewModels;
+
+/// <summary>
+/// ViewModel representing either the base sync segment (from 00:00:00) or an explicit cut-point segment.
+/// </summary>
+public sealed partial class SyncSegmentItemViewModel : ObservableObject
+{
+    private readonly Action _onOffsetChanged;
+    private bool _suppress;
+
+    public SyncSegmentItemViewModel(double masterStartMs, double offsetMs, Action onOffsetChanged)
+    {
+        MasterStartMs = Math.Max(0.0, masterStartMs);
+        _offsetMs = offsetMs;
+        _onOffsetChanged = onOffsetChanged;
+    }
+
+    public double MasterStartMs { get; }
+    public bool IsBaseSegment => MasterStartMs <= 0.0;
+
+    public string HeaderLabel
+    {
+        get
+        {
+            if (IsBaseSegment)
+            {
+                return "Start (00:00)";
+            }
+
+            TimeSpan ts = TimeSpan.FromMilliseconds(MasterStartMs);
+            return ts.TotalHours >= 1
+                ? $"Ab {ts:hh\\:mm\\:ss}"
+                : $"Ab {ts:mm\\:ss}";
+        }
+    }
+
+    public string DisplayText => string.Create(
+        CultureInfo.InvariantCulture,
+        $"{HeaderLabel} · {(OffsetMs >= 0 ? "+" : string.Empty)}{OffsetMs:0.#} ms");
+
+    [ObservableProperty]
+    private double _offsetMs;
+
+    partial void OnOffsetMsChanged(double value)
+    {
+        OnPropertyChanged(nameof(DisplayText));
+        if (!_suppress)
+        {
+            _onOffsetChanged();
+        }
+    }
+
+    internal void SetOffsetSilently(double offsetMs)
+    {
+        _suppress = true;
+        try
+        {
+            OffsetMs = offsetMs;
+        }
+        finally
+        {
+            _suppress = false;
+        }
+    }
+}
 
 /// <summary>
 /// ViewModel representing an additional media file and its synchronization parameters.
@@ -24,6 +89,7 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
         _offsetMs = model.Sync.OffsetMs;
         _stretchFactor = model.Sync.StretchFactor;
         _preservePitch = model.Sync.StretchMode == StretchMode.PreservePitch;
+        RebuildSegments(model.Sync);
     }
 
     public AdditionalMediaSource Model { get; }
@@ -32,6 +98,31 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
     public string Badge => $"Zusatz {DisplayIndex}";
     public string FileName => Path.GetFileName(Model.Source.FilePath);
     public string FilePath => Model.Source.FilePath;
+
+    public ObservableCollection<SyncSegmentItemViewModel> Segments { get; } = [];
+
+    [ObservableProperty]
+    private SyncSegmentItemViewModel? _selectedSegment;
+
+    public bool HasCutSegments => Segments.Count > 1;
+
+    public double ActiveOffsetMs
+    {
+        get => SelectedSegment?.OffsetMs ?? OffsetMs;
+        set
+        {
+            double clean = double.IsFinite(value) ? value : 0.0;
+            if (SelectedSegment is not null)
+            {
+                SelectedSegment.OffsetMs = clean;
+            }
+            else
+            {
+                OffsetMs = clean;
+            }
+            OnPropertyChanged();
+        }
+    }
 
     public string Summary
     {
@@ -67,7 +158,22 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
     [ObservableProperty]
     private string _calSource2 = "00:40:00.000";
 
-    partial void OnOffsetMsChanged(double value) => CommitSync();
+    partial void OnSelectedSegmentChanged(SyncSegmentItemViewModel? value)
+    {
+        OnPropertyChanged(nameof(ActiveOffsetMs));
+    }
+
+    partial void OnOffsetMsChanged(double value)
+    {
+        if (!_suppressNotification && Segments.Count > 0 && Math.Abs(Segments[0].OffsetMs - value) > 1e-6)
+        {
+            Segments[0].SetOffsetSilently(value);
+        }
+
+        OnPropertyChanged(nameof(ActiveOffsetMs));
+        CommitSync();
+    }
+
     partial void OnStretchFactorChanged(double value) => CommitSync();
     partial void OnPreservePitchChanged(bool value) => CommitSync();
 
@@ -80,6 +186,8 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
             OffsetMs = sync.OffsetMs;
             StretchFactor = sync.StretchFactor;
             PreservePitch = sync.StretchMode == StretchMode.PreservePitch;
+            RebuildSegments(sync);
+            OnPropertyChanged(nameof(ActiveOffsetMs));
         }
         finally
         {
@@ -87,15 +195,114 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
         }
     }
 
+    public SyncSegmentItemViewModel AddCutPoint(double masterStartMs)
+    {
+        double cleanStartMs = Math.Max(500.0, Math.Round(masterStartMs));
+        SyncSegmentItemViewModel? existing = Segments.FirstOrDefault(s => Math.Abs(s.MasterStartMs - cleanStartMs) <= 250.0);
+        if (existing is not null)
+        {
+            SelectedSegment = existing;
+            return existing;
+        }
+
+        double currentEffectiveOffset = Model.Sync.GetEffectiveOffsetMsAt(TimeSpan.FromMilliseconds(cleanStartMs));
+        var item = new SyncSegmentItemViewModel(cleanStartMs, currentEffectiveOffset, OnSegmentItemOffsetChanged);
+
+        int insertIdx = 1;
+        while (insertIdx < Segments.Count && Segments[insertIdx].MasterStartMs < cleanStartMs)
+        {
+            insertIdx++;
+        }
+
+        Segments.Insert(insertIdx, item);
+        SelectedSegment = item;
+        OnPropertyChanged(nameof(HasCutSegments));
+        CommitSync();
+        return item;
+    }
+
+    public bool RemoveCutPoint(SyncSegmentItemViewModel? item)
+    {
+        if (item is null || item.IsBaseSegment || !Segments.Contains(item))
+        {
+            return false;
+        }
+
+        int idx = Segments.IndexOf(item);
+        Segments.RemoveAt(idx);
+        if (ReferenceEquals(SelectedSegment, item))
+        {
+            SelectedSegment = Segments.ElementAtOrDefault(Math.Max(0, idx - 1)) ?? Segments.FirstOrDefault();
+        }
+
+        OnPropertyChanged(nameof(HasCutSegments));
+        CommitSync();
+        return true;
+    }
+
+    public void NudgeActiveOffset(double deltaMs)
+    {
+        ActiveOffsetMs = Math.Round(ActiveOffsetMs + deltaMs, 3);
+    }
+
+    private void RebuildSegments(SyncSettings sync)
+    {
+        double previousSelectionStart = SelectedSegment?.MasterStartMs ?? 0.0;
+        Segments.Clear();
+        Segments.Add(new SyncSegmentItemViewModel(0.0, sync.OffsetMs, OnSegmentItemOffsetChanged));
+
+        if (sync.CutPoints is { Count: > 0 } cuts)
+        {
+            foreach (SyncCutPoint cut in cuts.Where(c => c.MasterStartMs > 0).OrderBy(c => c.MasterStartMs))
+            {
+                Segments.Add(new SyncSegmentItemViewModel(cut.MasterStartMs, cut.OffsetMs, OnSegmentItemOffsetChanged));
+            }
+        }
+
+        SelectedSegment = Segments.FirstOrDefault(s => Math.Abs(s.MasterStartMs - previousSelectionStart) < 100.0)
+            ?? Segments.FirstOrDefault();
+        OnPropertyChanged(nameof(HasCutSegments));
+    }
+
+    private void OnSegmentItemOffsetChanged()
+    {
+        if (Segments.Count > 0 && ReferenceEquals(SelectedSegment, Segments[0]) && Math.Abs(OffsetMs - Segments[0].OffsetMs) > 1e-6)
+        {
+            _suppressNotification = true;
+            try
+            {
+                OffsetMs = Segments[0].OffsetMs;
+            }
+            finally
+            {
+                _suppressNotification = false;
+            }
+        }
+
+        OnPropertyChanged(nameof(ActiveOffsetMs));
+        CommitSync();
+    }
+
     private void CommitSync()
     {
         double validStretch = StretchFactor > 0 && double.IsFinite(StretchFactor) ? StretchFactor : 1.0;
-        double validOffset = double.IsFinite(OffsetMs) ? OffsetMs : 0.0;
+        double validBaseOffset = Segments.Count > 0 && double.IsFinite(Segments[0].OffsetMs)
+            ? Segments[0].OffsetMs
+            : (double.IsFinite(OffsetMs) ? OffsetMs : 0.0);
+
+        List<SyncCutPoint>? cuts = Segments.Count > 1
+            ? Segments.Skip(1)
+                .Where(s => s.MasterStartMs > 0 && double.IsFinite(s.OffsetMs))
+                .OrderBy(s => s.MasterStartMs)
+                .Select(s => new SyncCutPoint(s.MasterStartMs, s.OffsetMs))
+                .ToList()
+            : null;
 
         Model.Sync = new SyncSettings(
-            OffsetMs: validOffset,
+            OffsetMs: validBaseOffset,
             StretchFactor: validStretch,
-            StretchMode: PreservePitch ? StretchMode.PreservePitch : StretchMode.SpeedAndPitch);
+            StretchMode: PreservePitch ? StretchMode.PreservePitch : StretchMode.SpeedAndPitch,
+            CutPoints: cuts is { Count: > 0 } ? cuts : null);
 
         if (!_suppressNotification)
         {

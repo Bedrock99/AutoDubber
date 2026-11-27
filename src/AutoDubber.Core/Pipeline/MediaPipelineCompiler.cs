@@ -284,26 +284,21 @@ public sealed class MediaPipelineCompiler
                     CodecArgs: [$"-c:{typeChar}:{typeOutIdx}", "copy"],
                     MetadataArgs: BuildMetadataArgs(config, typeChar, typeOutIdx)));
             }
-            else if (track.Type == MediaTrackType.Audio && sync.HasStretch)
+            else if (track.Type == MediaTrackType.Audio && (sync.HasStretch || HasMultipleActiveSegments(startTime, sync)))
             {
-                int audioInputIdx = GetOrAddInput(
-                    inputs,
-                    inputLookup,
-                    source.FilePath,
-                    inputSeek,
-                    null,
-                    null);
-
                 string outPad = $"[aout_{typeOutIdx}]";
-                string chain = BuildAudioFilterChain(
-                    inputIndex: audioInputIdx,
-                    streamIndex: track.StreamIndex,
-                    outputPad: outPad,
+                AddAudioFilterChainsForSync(
+                    source: source,
                     track: track,
                     sync: sync,
-                    remainingDelayMs: remainingDelayMs,
-                    options: options);
-                filterChains.Add(chain);
+                    startTime: startTime,
+                    outputPad: outPad,
+                    uniqueTag: $"out_{typeOutIdx}",
+                    options: options,
+                    inputs: inputs,
+                    inputLookup: inputLookup,
+                    filterChains: filterChains,
+                    extraTailFilter: null);
 
                 outputStreams.Add(new OutputStreamPlan(
                     Config: config,
@@ -394,32 +389,38 @@ public sealed class MediaPipelineCompiler
             return;
         }
 
-        string leftBranch = BuildCompareChannelBranch(
+        var compareChains = new List<string>();
+        AddAudioFilterChainsForSync(
             leftResolved.Value.Source,
             leftResolved.Value.Track,
             project.GetEffectiveSync(leftCfg),
             startTime,
+            "[cmp_l]",
+            "cmp_l",
             options,
             inputs,
             inputLookup,
-            "[cmp_l]");
+            compareChains,
+            extraTailFilter: "aformat=sample_rates=48000:channel_layouts=mono");
 
-        string rightBranch = BuildCompareChannelBranch(
+        AddAudioFilterChainsForSync(
             rightResolved.Value.Source,
             rightResolved.Value.Track,
             project.GetEffectiveSync(rightCfg),
             startTime,
+            "[cmp_r]",
+            "cmp_r",
             options,
             inputs,
             inputLookup,
-            "[cmp_r]");
+            compareChains,
+            extraTailFilter: "aformat=sample_rates=48000:channel_layouts=mono");
 
         int compareAudioIdx = outputTypeCounters.GetValueOrDefault('a');
         outputTypeCounters['a'] = compareAudioIdx + 1;
         string outPad = $"[aout_cmp_{compareAudioIdx}]";
 
-        filterChains.Add(leftBranch);
-        filterChains.Add(rightBranch);
+        filterChains.AddRange(compareChains);
         filterChains.Add($"[cmp_l][cmp_r]join=inputs=2:channel_layout=stereo{outPad}");
 
         var compareConfig = new OutputTrackConfig
@@ -444,51 +445,165 @@ public sealed class MediaPipelineCompiler
             MetadataArgs: BuildMetadataArgs(compareConfig, 'a', compareAudioIdx)));
     }
 
-    private static string BuildCompareChannelBranch(
+    private static bool HasMultipleActiveSegments(TimeSpan startTime, SyncSettings sync)
+    {
+        if (!sync.HasCuts) return false;
+        int activeCount = 0;
+        foreach (SyncSegment seg in sync.GetSegments())
+        {
+            if (seg.MasterEnd is null || seg.MasterEnd > startTime)
+            {
+                activeCount++;
+                if (activeCount >= 2) return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void AddAudioFilterChainsForSync(
         MediaSource source,
         MediaTrack track,
         SyncSettings sync,
         TimeSpan startTime,
+        string outputPad,
+        string uniqueTag,
         PipelineCompileOptions options,
         List<PipelineInput> inputs,
         Dictionary<InputKey, int> inputLookup,
-        string outputPad)
+        List<string> filterChains,
+        string? extraTailFilter)
     {
-        (TimeSpan? inputSeek, double remainingDelayMs) = ComputeInputTiming(startTime, sync);
-        int inputIdx = GetOrAddInput(inputs, inputLookup, source.FilePath, inputSeek, null, null);
+        List<SyncSegment> activeSegs = sync.GetSegments()
+            .Where(s => s.MasterEnd is null || s.MasterEnd > startTime)
+            .Select(s => s.MasterStart < startTime ? s with { MasterStart = startTime } : s)
+            .ToList();
 
-        var filters = new List<string>();
-        if (sync.HasStretch)
+        if (activeSegs.Count <= 1)
         {
-            double tempo = 1.0 / sync.StretchFactor;
-            if (sync.StretchMode == StretchMode.SpeedAndPitch)
+            SyncSettings effectiveSingle = activeSegs.Count == 1
+                ? new SyncSettings(activeSegs[0].OffsetMs, sync.StretchFactor, sync.StretchMode)
+                : sync;
+
+            (TimeSpan? inputSeek, double remainingDelayMs) = ComputeInputTiming(startTime, effectiveSingle);
+            int audioInputIdx = GetOrAddInput(inputs, inputLookup, source.FilePath, inputSeek, null, null);
+            filterChains.Add(BuildAudioFilterChain(
+                audioInputIdx,
+                track.StreamIndex,
+                outputPad,
+                track,
+                effectiveSingle,
+                remainingDelayMs,
+                options,
+                extraTailFilter));
+            return;
+        }
+
+        // Multi-segment audio path: seek to earliest source time across active segments, stretch once,
+        // split per segment, trim/pad silence gaps cleanly, and concatenate.
+        double s = sync.StretchFactor;
+        double minNonNegSrc = activeSegs
+            .Select(seg => (seg.MasterStart.TotalSeconds - (seg.OffsetMs / 1000.0)) / s)
+            .Where(t => t > 0.0005)
+            .DefaultIfEmpty(0.0)
+            .Min();
+
+        TimeSpan? baseSeek = minNonNegSrc > 0.0005 ? TimeSpan.FromSeconds(minNonNegSrc) : null;
+        int inputIdx = GetOrAddInput(inputs, inputLookup, source.FilePath, baseSeek, null, null);
+        double baseSeekSec = baseSeek?.TotalSeconds ?? 0.0;
+
+        var stretchFilters = BuildStretchFilters(track, sync, options);
+        string splitSourcePad;
+        if (stretchFilters.Count > 0)
+        {
+            string strPad = $"[str_{uniqueTag}]";
+            filterChains.Add($"[{inputIdx}:{track.StreamIndex}]{string.Join(',', stretchFilters)}{strPad}");
+            splitSourcePad = strPad;
+        }
+        else
+        {
+            splitSourcePad = $"[{inputIdx}:{track.StreamIndex}]";
+        }
+
+        var splitOutputs = Enumerable.Range(0, activeSegs.Count)
+            .Select(i => $"[segin_{uniqueTag}_{i}]")
+            .ToArray();
+        filterChains.Add($"{splitSourcePad}asplit={activeSegs.Count}{string.Concat(splitOutputs)}");
+
+        var concatInputs = new List<string>(activeSegs.Count);
+        double? prevEndSrcSec = null;
+
+        for (int j = 0; j < activeSegs.Count; j++)
+        {
+            SyncSegment seg = activeSegs[j];
+            double segStartSec = seg.MasterStart.TotalSeconds;
+            double? segEndSec = seg.MasterEnd?.TotalSeconds;
+            double offsetSec = seg.OffsetMs / 1000.0;
+            double desiredStartSrc = (segStartSec - offsetSec) / s;
+
+            double actualStartSrc;
+            double silenceGapSec = 0.0;
+
+            if (prevEndSrcSec is { } prevEnd)
             {
-                int sr = track.SampleRate is > 0 ? track.SampleRate.Value : 48000;
-                double adjustedRate = sr / sync.StretchFactor;
-                filters.Add(string.Create(CultureInfo.InvariantCulture, $"asetrate={adjustedRate:0.######}"));
-                filters.Add(string.Create(CultureInfo.InvariantCulture, $"aresample={sr}"));
+                if (desiredStartSrc < prevEnd)
+                {
+                    actualStartSrc = prevEnd;
+                    silenceGapSec = (prevEnd - desiredStartSrc) * s;
+                }
+                else
+                {
+                    actualStartSrc = desiredStartSrc;
+                }
             }
-            else if (options.EffectiveAudioOptions.UseRubberbandWhenAvailable && options.HasRubberband)
+            else if (desiredStartSrc < 0)
             {
-                filters.Add(string.Create(CultureInfo.InvariantCulture, $"rubberband=tempo={tempo:0.########}:pitchq=quality"));
+                actualStartSrc = 0.0;
+                silenceGapSec = (-desiredStartSrc) * s;
             }
             else
             {
-                filters.AddRange(BuildAtempoStages(tempo));
+                actualStartSrc = desiredStartSrc;
             }
-        }
 
-        if (remainingDelayMs > 0.5)
-        {
-            long delayRounded = (long)Math.Round(remainingDelayMs, MidpointRounding.AwayFromZero);
-            if (delayRounded > 0)
+            double trimStart = Math.Max(0.0, (actualStartSrc - baseSeekSec) * s);
+            var segFilters = new List<string>();
+
+            if (segEndSec is { } endM)
             {
-                filters.Add(string.Create(CultureInfo.InvariantCulture, $"adelay=delays={delayRounded}:all=1"));
+                double segDurationMaster = Math.Max(0.01, (endM - segStartSec) - silenceGapSec);
+                double trimEnd = trimStart + segDurationMaster;
+                prevEndSrcSec = actualStartSrc + (segDurationMaster / s);
+                segFilters.Add(string.Create(CultureInfo.InvariantCulture, $"atrim=start={trimStart:0.######}:end={trimEnd:0.######}"));
             }
+            else
+            {
+                segFilters.Add(string.Create(CultureInfo.InvariantCulture, $"atrim=start={trimStart:0.######}"));
+            }
+
+            segFilters.Add("asetpts=PTS-STARTPTS");
+
+            long gapMs = (long)Math.Round(silenceGapSec * 1000.0, MidpointRounding.AwayFromZero);
+            if (gapMs > 0)
+            {
+                segFilters.Add(string.Create(CultureInfo.InvariantCulture, $"adelay=delays={gapMs}:all=1"));
+            }
+
+            string segOutPad = $"[segout_{uniqueTag}_{j}]";
+            filterChains.Add($"{splitOutputs[j]}{string.Join(',', segFilters)}{segOutPad}");
+            concatInputs.Add(segOutPad);
         }
 
-        filters.Add("aformat=sample_rates=48000:channel_layouts=mono");
-        return $"[{inputIdx}:{track.StreamIndex}]{string.Join(',', filters)}{outputPad}";
+        if (string.IsNullOrWhiteSpace(extraTailFilter))
+        {
+            filterChains.Add($"{string.Concat(concatInputs)}concat=n={activeSegs.Count}:v=0:a=1{outputPad}");
+        }
+        else
+        {
+            string joinedPad = $"[concat_{uniqueTag}]";
+            filterChains.Add($"{string.Concat(concatInputs)}concat=n={activeSegs.Count}:v=0:a=1{joinedPad}");
+            filterChains.Add($"{joinedPad}{extraTailFilter}{outputPad}");
+        }
     }
 
     internal static (TimeSpan? InputSeek, double RemainingDelayMs) ComputeInputTiming(TimeSpan startTime, SyncSettings sync)
@@ -499,7 +614,8 @@ public sealed class MediaPipelineCompiler
             return (TimeSpan.FromSeconds(sourceSeekSeconds), 0.0);
         }
 
-        double remainingDelayMs = sync.OffsetMs - startTime.TotalMilliseconds;
+        double activeOffsetMs = sync.GetEffectiveOffsetMsAt(startTime);
+        double remainingDelayMs = activeOffsetMs - startTime.TotalMilliseconds;
         return (null, remainingDelayMs > 0.5 ? remainingDelayMs : 0.0);
     }
 
@@ -510,11 +626,42 @@ public sealed class MediaPipelineCompiler
         MediaTrack track,
         SyncSettings sync,
         double remainingDelayMs,
+        PipelineCompileOptions options,
+        string? extraTailFilter = null)
+    {
+        List<string> filters = sync.HasStretch
+            ? BuildStretchFilters(track, sync, options)
+            : [];
+
+        if (remainingDelayMs > 0.5)
+        {
+            long delayRounded = (long)Math.Round(remainingDelayMs, MidpointRounding.AwayFromZero);
+            if (delayRounded > 0)
+            {
+                filters.Add(string.Create(CultureInfo.InvariantCulture, $"adelay=delays={delayRounded}:all=1"));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(extraTailFilter))
+        {
+            filters.Add(extraTailFilter);
+        }
+
+        return $"[{inputIndex}:{streamIndex}]{string.Join(',', filters)}{outputPad}";
+    }
+
+    private static List<string> BuildStretchFilters(
+        MediaTrack track,
+        SyncSettings sync,
         PipelineCompileOptions options)
     {
         var filters = new List<string>();
-        double tempo = 1.0 / sync.StretchFactor;
+        if (!sync.HasStretch)
+        {
+            return filters;
+        }
 
+        double tempo = 1.0 / sync.StretchFactor;
         if (sync.StretchMode == StretchMode.SpeedAndPitch)
         {
             int sampleRate = track.SampleRate is > 0 ? track.SampleRate.Value : 48000;
@@ -531,16 +678,7 @@ public sealed class MediaPipelineCompiler
             filters.AddRange(BuildAtempoStages(tempo));
         }
 
-        if (remainingDelayMs > 0.5)
-        {
-            long delayRounded = (long)Math.Round(remainingDelayMs, MidpointRounding.AwayFromZero);
-            if (delayRounded > 0)
-            {
-                filters.Add(string.Create(CultureInfo.InvariantCulture, $"adelay=delays={delayRounded}:all=1"));
-            }
-        }
-
-        return $"[{inputIndex}:{streamIndex}]{string.Join(',', filters)}{outputPad}";
+        return filters;
     }
 
     internal static IReadOnlyList<string> BuildAtempoStages(double tempo)

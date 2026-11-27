@@ -167,6 +167,31 @@
                        Foreground="#8ED0FF"
                        TextWrapping="Wrap" />
 
+            <!-- Cut-point / segment selector row -->
+            <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="4">
+              <TextBlock Grid.Column="0" Text="Segment:" VerticalAlignment="Center" Width="76" />
+              <ComboBox Grid.Column="1"
+                        ItemsSource="{Binding SelectedAdditionalSource.Segments}"
+                        SelectedItem="{Binding SelectedAdditionalSource.SelectedSegment}"
+                        HorizontalAlignment="Stretch"
+                        FontSize="12">
+                <ComboBox.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SyncSegmentItemViewModel">
+                    <TextBlock Text="{Binding DisplayText}" />
+                  </DataTemplate>
+                </ComboBox.ItemTemplate>
+              </ComboBox>
+              <Button Grid.Column="2" Content="+ Schnitt" Padding="7,4"
+                      ToolTip.Tip="Fügt an der aktuellen Wiedergabeposition ein neues Schnitt-Segment für lokale Versatz-Korrektur ein"
+                      Command="{Binding AddCutAtPlayheadCommand}" />
+              <Button Grid.Column="3" Content="Gehe zu" Padding="6,4"
+                      ToolTip.Tip="Springt in der Vorschau zum Beginn des ausgewählten Segments"
+                      Command="{Binding JumpToSelectedSegmentCommand}" />
+              <Button Grid.Column="4" Content="✕" Padding="7,4"
+                      ToolTip.Tip="Entfernt das ausgewählte Schnitt-Segment (Start-Segment bleibt erhalten)"
+                      Command="{Binding RemoveSelectedCutCommand}" />
+            </Grid>
+
             <!-- Offset row -->
             <StackPanel Orientation="Horizontal" Spacing="4">
               <TextBlock Text="Offset (ms):" VerticalAlignment="Center" Width="76" />
@@ -179,7 +204,7 @@
               <Button Content="-10" Padding="6,4" Command="{Binding NudgeOffsetCommand}">
                 <Button.CommandParameter><x:Double>-10</x:Double></Button.CommandParameter>
               </Button>
-              <TextBox Text="{Binding SelectedAdditionalSource.OffsetMs}" Width="88" HorizontalContentAlignment="Right" />
+              <TextBox Text="{Binding SelectedAdditionalSource.ActiveOffsetMs}" Width="88" HorizontalContentAlignment="Right" />
               <Button Content="+10" Padding="6,4" Command="{Binding NudgeOffsetCommand}">
                 <Button.CommandParameter><x:Double>10</x:Double></Button.CommandParameter>
               </Button>
@@ -309,7 +334,8 @@
             </Grid>
             <views:WaveformCompareView Height="68"
                                        PrimaryPeaks="{Binding PrimaryWaveformPeaks}"
-                                       SecondaryPeaks="{Binding SecondaryWaveformPeaks}" />
+                                       SecondaryPeaks="{Binding SecondaryWaveformPeaks}"
+                                       CutMarkerPositions="{Binding CutMarkerPositions}" />
           </StackPanel>
         </Border>
 

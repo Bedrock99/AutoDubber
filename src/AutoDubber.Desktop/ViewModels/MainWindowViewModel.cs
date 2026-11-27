@@ -186,6 +186,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private float[]? _secondaryWaveformPeaks;
 
     [ObservableProperty]
+    private double[]? _cutMarkerPositions;
+
+    [ObservableProperty]
     private string _waveformStatusText = "Wellenform: Haupt (Blau) vs. Zusatz (Orange)";
 
     partial void OnIsCompareModeEnabledChanged(bool value)
@@ -410,7 +413,55 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private void NudgeOffset(double deltaMs)
     {
         if (SelectedAdditionalSource is null) return;
-        SelectedAdditionalSource.OffsetMs = Math.Round(SelectedAdditionalSource.OffsetMs + deltaMs, 3);
+        SelectedAdditionalSource.NudgeActiveOffset(deltaMs);
+    }
+
+    [RelayCommand]
+    private void AddCutAtPlayhead()
+    {
+        if (SelectedAdditionalSource is null || _project.PrimarySource is null)
+        {
+            return;
+        }
+
+        double posMs = Math.Max(500.0, _currentMasterPosition.TotalMilliseconds);
+        SyncSegmentItemViewModel seg = SelectedAdditionalSource.AddCutPoint(posMs);
+        StatusText = $"Schnitt-Segment bei {seg.HeaderLabel} gesetzt ({seg.OffsetMs:0.#} ms).";
+        if (ShowWaveform)
+        {
+            RenderWaveformFromCaches(_currentMasterPosition);
+        }
+    }
+
+    [RelayCommand]
+    private void RemoveSelectedCut()
+    {
+        if (SelectedAdditionalSource?.SelectedSegment is not { IsBaseSegment: false } cut)
+        {
+            return;
+        }
+
+        string label = cut.HeaderLabel;
+        if (SelectedAdditionalSource.RemoveCutPoint(cut))
+        {
+            StatusText = $"Schnitt-Segment {label} entfernt.";
+            if (ShowWaveform)
+            {
+                RenderWaveformFromCaches(_currentMasterPosition);
+            }
+        }
+    }
+
+    [RelayCommand]
+    private async Task JumpToSelectedSegmentAsync()
+    {
+        if (_project.PrimarySource is null || SelectedAdditionalSource?.SelectedSegment is not { } seg)
+        {
+            return;
+        }
+
+        TimeSpan target = TimeSpan.FromMilliseconds(Math.Max(0.0, seg.MasterStartMs));
+        await StartPreviewAtAsync(target);
     }
 
     [RelayCommand]
@@ -955,7 +1006,23 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
         PrimaryWaveformPeaks = primaryEnv.Peaks;
         SecondaryWaveformPeaks = secondaryEnv.Peaks;
-        WaveformStatusText = $"Wellenform ({SelectedWaveformSpan.Label} um {FormatTime(center)}) · Oben: Haupt · Unten: Zusatz";
+
+        if (secSync.CutPoints is { Count: > 0 } cuts)
+        {
+            double winStartSec = winStart.TotalSeconds;
+            double spanSec = SelectedWaveformSpan.TotalSeconds;
+            CutMarkerPositions = cuts
+                .Select(c => ((c.MasterStartMs / 1000.0) - winStartSec) / spanSec)
+                .Where(norm => norm is >= 0.0 and <= 1.0)
+                .ToArray();
+        }
+        else
+        {
+            CutMarkerPositions = null;
+        }
+
+        string cutHint = secSync.HasCuts ? $" · {secSync.CutPoints!.Count} Schnitt(e)" : string.Empty;
+        WaveformStatusText = $"Wellenform ({SelectedWaveformSpan.Label} um {FormatTime(center)}){cutHint} · Oben: Haupt · Unten: Zusatz";
     }
 
     public async Task RefreshWaveformAsync(TimeSpan? centerOverride = null)

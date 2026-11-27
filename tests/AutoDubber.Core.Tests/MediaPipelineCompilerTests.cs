@@ -213,4 +213,44 @@ public sealed class MediaPipelineCompilerTests
         Assert.Contains("aformat=sample_rates=48000:channel_layouts=mono", previewCompareSpec.FilterComplex);
         Assert.Contains(previewCompareSpec.OutputStreams, s => s.Config.OutputTitle == "A/B Compare (L=Haupt / R=Zusatz)");
     }
+
+    [Fact]
+    public void Compile_WithCutPoints_BuildsAsplitAtrimAdelayConcatFiltergraphForExportAndPreview()
+    {
+        MediaSource primary = CreateMockSource(Guid.NewGuid(), "main.mkv", true, VideoTrack(0), AudioTrack(1, "eng", isDefault: true));
+        MediaSource additional = CreateMockSource(Guid.NewGuid(), "de.mkv", false, AudioTrack(0, "ger"));
+
+        var syncWithCut = new SyncSettings(
+            OffsetMs: 500,
+            StretchFactor: 1.0,
+            CutPoints: [new SyncCutPoint(MasterStartMs: 120_000, OffsetMs: 1250)]); // +750 ms jump at 02:00
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional, syncWithCut);
+
+        var compiler = new MediaPipelineCompiler();
+        PipelineSpec exportSpec = compiler.Compile(project, new PipelineCompileOptions("C:/tmp/work"));
+
+        Assert.NotNull(exportSpec.FilterComplex);
+        Assert.Contains("asplit=2", exportSpec.FilterComplex);
+        Assert.Contains("atrim=", exportSpec.FilterComplex);
+        Assert.Contains("adelay=delays=750:all=1", exportSpec.FilterComplex);
+        Assert.Contains("concat=n=2:v=0:a=1", exportSpec.FilterComplex);
+
+        // Preview seeking PAST the cut uses segment 2 only cleanly
+        PipelineSpec afterCutPreview = compiler.Compile(project, new PipelineCompileOptions(
+            WorkingDirectory: "C:/tmp/work",
+            PreviewSeekTime: TimeSpan.FromSeconds(150)));
+        Assert.Null(afterCutPreview.FilterComplex);
+        Assert.Equal(TimeSpan.FromSeconds(148.75), afterCutPreview.Inputs[1].SeekBeforeInput);
+
+        // Preview seeking BEFORE the cut includes the upcoming cut filtergraph
+        PipelineSpec beforeCutPreview = compiler.Compile(project, new PipelineCompileOptions(
+            WorkingDirectory: "C:/tmp/work",
+            PreviewSeekTime: TimeSpan.FromSeconds(60)));
+        Assert.NotNull(beforeCutPreview.FilterComplex);
+        Assert.Contains("asplit=2", beforeCutPreview.FilterComplex);
+        Assert.Contains("adelay=delays=750:all=1", beforeCutPreview.FilterComplex);
+    }
 }

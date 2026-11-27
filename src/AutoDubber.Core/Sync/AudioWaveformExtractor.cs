@@ -29,12 +29,18 @@ public sealed record WaveformSourceCache(
         double reqStart = Math.Max(0.0, SyncMath.ToSourceTime(windowStart, sync).TotalSeconds - marginSec);
         double reqEnd = SyncMath.ToSourceTime(windowEnd, sync).TotalSeconds + marginSec;
 
+        if (sync.HasCuts)
+        {
+            double midStart = SyncMath.ToSourceTime(TimeSpan.FromSeconds((windowStart.TotalSeconds + windowEnd.TotalSeconds) * 0.5), sync).TotalSeconds;
+            reqStart = Math.Max(0.0, Math.Min(reqStart, midStart - marginSec));
+            reqEnd = Math.Max(reqEnd, midStart + marginSec);
+        }
+
         if (reqEnd <= 0)
         {
             return true;
         }
 
-        // Allow end to hit file EOF if we already extracted up to or past reqEnd, or check strict coverage
         return reqStart >= SourceStartSec - 0.05 && reqEnd <= SourceEndSec + 0.05;
     }
 }
@@ -136,13 +142,15 @@ public sealed class AudioWaveformExtractor
             return new WaveformEnvelope(windowStart, windowEnd, peaks, 0f);
         }
 
-        double offsetSec = sync.OffsetMs / 1000.0;
         float globalMax = 0f;
 
         for (int b = 0; b < bucketCount; b++)
         {
             double m0 = winStartSec + (winSpanSec * b / bucketCount);
             double m1 = winStartSec + (winSpanSec * (b + 1) / bucketCount);
+            double offsetSec = sync.HasCuts
+                ? sync.GetEffectiveOffsetMsAt(TimeSpan.FromSeconds((m0 + m1) * 0.5)) / 1000.0
+                : sync.OffsetMs / 1000.0;
 
             double s0 = (m0 - offsetSec) / sync.StretchFactor;
             double s1 = (m1 - offsetSec) / sync.StretchFactor;

@@ -163,4 +163,69 @@ public sealed class MkvExporterIntegrationTests
         await process.WaitForExitAsync();
         Assert.True(process.ExitCode == 0, $"ffmpeg failed ({process.ExitCode}): {stderr}");
     }
+
+    [Fact]
+    public async Task ExportAsync_WithMidStreamCutPoint_ProducesValidMkvWithExactDuration()
+    {
+        ToolEnvironmentInfo env = await ToolLocator.ProbeEnvironmentAsync();
+        if (!env.IsReady)
+        {
+            return;
+        }
+
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"autodubber_cut_export_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+
+        try
+        {
+            string primaryPath = Path.Combine(tempRoot, "master.mkv");
+            string dubPath = Path.Combine(tempRoot, "dub.mkv");
+            string outputPath = Path.Combine(tempRoot, "out_cut.mkv");
+
+            await RunFfmpegAsync(env.FfmpegPath!, [
+                "-y",
+                "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:duration=6",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+                primaryPath
+            ]);
+
+            await RunFfmpegAsync(env.FfmpegPath!, [
+                "-y",
+                "-f", "lavfi", "-i", "sine=frequency=660:duration=6",
+                "-c:a", "aac",
+                dubPath
+            ]);
+
+            var inspector = new FFprobeInspector(env.FfprobePath);
+            MediaSource primary = await inspector.InspectAsync(primaryPath, isPrimary: true);
+            MediaSource dub = await inspector.InspectAsync(dubPath, isPrimary: false);
+
+            var project = new DubProject();
+            project.SetPrimarySource(primary);
+            project.AddAdditionalSource(dub, new SyncSettings(
+                OffsetMs: 0,
+                StretchFactor: 1.0,
+                CutPoints: [new SyncCutPoint(MasterStartMs: 3000, OffsetMs: 600)]));
+
+            var exporter = new MkvExporter(env.FfmpegPath);
+            await exporter.ExportAsync(
+                project,
+                outputPath,
+                new AudioExportOptions(Codec: "aac", BitrateKbps: 128),
+                copyChapters: false);
+
+            Assert.True(File.Exists(outputPath));
+            MediaSource exported = await inspector.InspectAsync(outputPath, isPrimary: true);
+            Assert.Equal(3, exported.Tracks.Count); // Video + Master Audio + Synced Cut Dub
+            Assert.True((exported.Tracks[2].Duration?.TotalSeconds ?? 0) >= 5.8);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

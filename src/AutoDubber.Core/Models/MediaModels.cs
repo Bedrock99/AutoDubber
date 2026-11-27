@@ -105,12 +105,30 @@ public sealed record MediaSource(
     IReadOnlyList<MediaChapter> Chapters);
 
 /// <summary>
-/// Time synchronization settings transforming source timestamps via T = t_src * StretchFactor + Offset.
+/// Defines a piecewise offset override starting at <see cref="MasterStartMs"/> on the master timeline
+/// (e.g. to fix mid-episode commercial cuts).
+/// </summary>
+public sealed record SyncCutPoint(
+    double MasterStartMs,
+    double OffsetMs);
+
+/// <summary>
+/// Effective synchronization segment on the master timeline.
+/// </summary>
+public sealed record SyncSegment(
+    TimeSpan MasterStart,
+    TimeSpan? MasterEnd,
+    double OffsetMs);
+
+/// <summary>
+/// Time synchronization settings transforming source timestamps via T = t_src * StretchFactor + Offset,
+/// with optional piecewise cut points for mid-stream splice corrections.
 /// </summary>
 public sealed record SyncSettings(
     double OffsetMs = 0.0,
     double StretchFactor = 1.0,
-    StretchMode StretchMode = StretchMode.SpeedAndPitch)
+    StretchMode StretchMode = StretchMode.SpeedAndPitch,
+    IReadOnlyList<SyncCutPoint>? CutPoints = null)
 {
     public static SyncSettings Identity { get; } = new();
 
@@ -120,7 +138,85 @@ public sealed record SyncSettings(
 
     public bool HasStretch => Math.Abs(StretchFactor - 1.0) >= 1e-7;
 
-    public bool IsIdentity => !HasOffset && !HasStretch;
+    public bool HasCuts => CutPoints is { Count: > 0 };
+
+    public bool IsIdentity => !HasOffset && !HasStretch && !HasCuts;
+
+    /// <summary>
+    /// Returns ordered, non-overlapping master-timeline segments covering [0 .. infinity).
+    /// </summary>
+    public IReadOnlyList<SyncSegment> GetSegments()
+    {
+        if (CutPoints is null || CutPoints.Count == 0)
+        {
+            return [new SyncSegment(TimeSpan.Zero, null, OffsetMs)];
+        }
+
+        List<SyncCutPoint> sorted = CutPoints
+            .Where(c => c.MasterStartMs > 1.0 && double.IsFinite(c.MasterStartMs) && double.IsFinite(c.OffsetMs))
+            .OrderBy(c => c.MasterStartMs)
+            .ToList();
+
+        if (sorted.Count == 0)
+        {
+            return [new SyncSegment(TimeSpan.Zero, null, OffsetMs)];
+        }
+
+        // Deduplicate cuts closer than 10 ms (keep latest)
+        var deduped = new List<SyncCutPoint>(sorted.Count);
+        foreach (SyncCutPoint cut in sorted)
+        {
+            if (deduped.Count > 0 && Math.Abs(cut.MasterStartMs - deduped[^1].MasterStartMs) < 10.0)
+            {
+                deduped[^1] = cut;
+            }
+            else
+            {
+                deduped.Add(cut);
+            }
+        }
+
+        var segments = new List<SyncSegment>(deduped.Count + 1);
+        TimeSpan currentStart = TimeSpan.Zero;
+        double currentOffset = OffsetMs;
+
+        foreach (SyncCutPoint cut in deduped)
+        {
+            TimeSpan cutTime = TimeSpan.FromMilliseconds(cut.MasterStartMs);
+            segments.Add(new SyncSegment(currentStart, cutTime, currentOffset));
+            currentStart = cutTime;
+            currentOffset = cut.OffsetMs;
+        }
+
+        segments.Add(new SyncSegment(currentStart, null, currentOffset));
+        return segments;
+    }
+
+    /// <summary>
+    /// Resolves the active offset in milliseconds at <paramref name="masterTime"/>.
+    /// </summary>
+    public double GetEffectiveOffsetMsAt(TimeSpan masterTime)
+    {
+        if (CutPoints is null || CutPoints.Count == 0)
+        {
+            return OffsetMs;
+        }
+
+        double ms = masterTime.TotalMilliseconds;
+        double activeOffset = OffsetMs;
+        double bestCutMs = double.NegativeInfinity;
+
+        foreach (SyncCutPoint cut in CutPoints)
+        {
+            if (cut.MasterStartMs > 1.0 && cut.MasterStartMs <= ms && cut.MasterStartMs > bestCutMs)
+            {
+                bestCutMs = cut.MasterStartMs;
+                activeOffset = cut.OffsetMs;
+            }
+        }
+
+        return activeOffset;
+    }
 }
 
 /// <summary>

@@ -15,8 +15,8 @@ public enum AutoSyncPrecision
     Standard,
 
     /// <summary>
-    /// Deep full-track scan with up to 16 dense anchors, tight cluster consensus,
-    /// commercial-cut detection, and 500 Hz (2 ms) parabolic sub-sample refinement.
+    /// Deep full-track scan: parallel PCM decode, stretch identification, dense 6-second grid FFT scan,
+    /// automatic change-point cut localization on quiet pauses, and 500 Hz (2 ms) parabolic sub-sample refinement per segment.
     /// </summary>
     Ultra
 }
@@ -43,17 +43,13 @@ public sealed record AutoSyncResult(
     string? CutWarning = null);
 
 /// <summary>
-/// Two-stage multi-point FFT cross-correlation analyzer:
-/// Stage 1 scans the full additional track at 25 Hz (40 ms) using 250 Hz lowpass + fullband Log-RMS envelopes
-/// to survive cross-language dubbing and large intro/recap cuts or PAL/NTSC drifts.
-/// Stage 2 refines the winning cluster locally at 200 Hz (Standard) or 500 Hz with parabolic sub-sample
-/// interpolation (Ultra, ~1-2 ms precision) and detects mid-episode commercial-break splices.
+/// Two-stage multi-point FFT cross-correlation analyzer with piecewise cut-segment detection.
 /// </summary>
 public sealed class AutoSyncAnalyzer
 {
     public const int AnalysisSampleRate = 8000;
-    public const int CoarseEnvelopeRateHz = 25;   // 40 ms bins for full-track global search
-    public const int EnvelopeRateHz = 200;        // 5 ms bins for Standard refinement
+    public const int CoarseEnvelopeRateHz = 25;     // 40 ms bins for global & dense grid search
+    public const int EnvelopeRateHz = 200;          // 5 ms bins for Standard refinement
     public const int UltraFineEnvelopeRateHz = 500; // 2 ms bins for Ultra parabolic refinement
 
     private readonly string _ffmpegPath;
@@ -134,12 +130,12 @@ public sealed class AutoSyncAnalyzer
             _ffmpegPath,
             additionalSource.FilePath,
             additionalAudioTrack.StreamIndex,
-            startSeconds: 0.0,
-            durationSeconds: additionalDurationSec,
-            sampleRate: AnalysisSampleRate,
+            0.0,
+            additionalDurationSec,
+            AnalysisSampleRate,
             cancellationToken).ConfigureAwait(false);
 
-        double[] fullSecondaryLowEnv = BuildLowpassLogRmsEnvelope(fullSecondaryPcm, CoarseEnvelopeRateHz, cutoffHz: 250.0);
+        double[] fullSecondaryLowEnv = BuildLowpassLogRmsEnvelope(fullSecondaryPcm, CoarseEnvelopeRateHz, 250.0);
         double[] fullSecondaryFullEnv = BuildLogRmsEnvelope(fullSecondaryPcm, CoarseEnvelopeRateHz);
 
         double[] anchorFractions = masterDurationSec >= 180.0
@@ -177,7 +173,7 @@ public sealed class AutoSyncAnalyzer
                 cancellationToken).ConfigureAwait(false);
 
             masterAnchorPcms.Add((masterStart, masterPcm));
-            masterLowEnvelopes.Add((masterStart, BuildLowpassLogRmsEnvelope(masterPcm, CoarseEnvelopeRateHz, cutoffHz: 250.0)));
+            masterLowEnvelopes.Add((masterStart, BuildLowpassLogRmsEnvelope(masterPcm, CoarseEnvelopeRateHz, 250.0)));
             masterFullEnvelopes.Add((masterStart, BuildLogRmsEnvelope(masterPcm, CoarseEnvelopeRateHz)));
             secondaryLowEnvelopes.Add((0.0, fullSecondaryLowEnv));
             secondaryFullEnvelopes.Add((0.0, fullSecondaryFullEnv));
@@ -210,14 +206,23 @@ public sealed class AutoSyncAnalyzer
         AutoSyncResult coarse = SelectBestCoarseResult(lowResult, fullResult);
 
         statusProgress?.Report("Verfeinere Offset auf 5 ms Genauigkeit…");
-        double fineOffsetMs = RefineFineOffset(
+        double fineOffsetMs = RefineFineOffsetForAnchors(
             masterAnchorPcms,
             fullSecondaryPcm,
-            coarse,
+            coarse.Anchors,
+            coarse.RecommendedSync.OffsetMs,
+            coarse.RecommendedSync.StretchFactor,
             additionalDurationSec,
-            fineRateHz: EnvelopeRateHz);
+            EnvelopeRateHz);
 
-        return BuildFinalResult(coarse, fineOffsetMs, stretchMode);
+        double finalStretch = coarse.RecommendedSync.StretchFactor;
+        var finalSync = new SyncSettings(
+            OffsetMs: Math.Round(fineOffsetMs, 1),
+            StretchFactor: Math.Round(finalStretch, 7),
+            StretchMode: stretchMode);
+
+        string summary = FormatSummary(finalSync, coarse.ConfidenceScore, null);
+        return new AutoSyncResult(finalSync, Math.Abs(finalStretch - 1.0) >= 1e-5, coarse.ConfidenceScore, summary, coarse.Anchors);
     }
 
     private async Task<AutoSyncResult> AnalyzeUltraFullTrackAsync(
@@ -255,50 +260,40 @@ public sealed class AutoSyncAnalyzer
         short[] fullMasterPcm = pcms[0];
         short[] fullSecondaryPcm = pcms[1];
 
-        statusProgress?.Report("Extrem-Präzise: Berechne 16-Punkt-Tiefpass- & Fullband-Hüllkurven…");
+        statusProgress?.Report("Extrem-Präzise: Bestimme exakten Tempo-/FPS-Faktor…");
 
         double[] masterLow25 = BuildLowpassLogRmsEnvelope(fullMasterPcm, CoarseEnvelopeRateHz, 250.0);
         double[] secondaryLow25 = BuildLowpassLogRmsEnvelope(fullSecondaryPcm, CoarseEnvelopeRateHz, 250.0);
         double[] masterFull25 = BuildLogRmsEnvelope(fullMasterPcm, CoarseEnvelopeRateHz);
         double[] secondaryFull25 = BuildLogRmsEnvelope(fullSecondaryPcm, CoarseEnvelopeRateHz);
 
-        const int anchorCount = 16;
-        const double snippetSec = 30.0;
-        int snippetBins = (int)(snippetSec * CoarseEnvelopeRateHz);
+        // Pass 1: Global 16-anchor sweep to determine StretchFactor & coarse anchor offset
+        const int globalAnchors = 16;
+        const double globalSnippetSec = 30.0;
+        int globalSnippetBins = (int)(globalSnippetSec * CoarseEnvelopeRateHz);
         double usableStart = Math.Min(45.0, masterDurationSec * 0.04);
-        double usableEnd = Math.Max(usableStart + snippetSec, masterDurationSec - Math.Min(90.0, masterDurationSec * 0.08) - snippetSec);
-        double step = anchorCount > 1 ? (usableEnd - usableStart) / (anchorCount - 1) : 0.0;
+        double usableEnd = Math.Max(usableStart + globalSnippetSec, masterDurationSec - Math.Min(90.0, masterDurationSec * 0.08) - globalSnippetSec);
+        double globalStep = globalAnchors > 1 ? (usableEnd - usableStart) / (globalAnchors - 1) : 0.0;
 
-        var masterLowEnvelopes = new List<(double, double[])>(anchorCount);
-        var masterFullEnvelopes = new List<(double, double[])>(anchorCount);
-        var secondaryLowEnvelopes = new List<(double, double[])>(anchorCount);
-        var secondaryFullEnvelopes = new List<(double, double[])>(anchorCount);
-        var masterAnchorPcms = new List<(double MasterStartSec, short[] Pcm)>(anchorCount);
+        var mLowList = new List<(double, double[])>(globalAnchors);
+        var mFullList = new List<(double, double[])>(globalAnchors);
+        var sLowList = new List<(double, double[])>(globalAnchors);
+        var sFullList = new List<(double, double[])>(globalAnchors);
 
-        for (int i = 0; i < anchorCount; i++)
+        for (int i = 0; i < globalAnchors; i++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            double mStart = usableStart + (i * step);
+            double mStart = usableStart + (i * globalStep);
             int binStart = (int)(mStart * CoarseEnvelopeRateHz);
-            if (binStart + snippetBins >= masterLow25.Length || binStart + snippetBins >= masterFull25.Length)
+            if (binStart + globalSnippetBins >= masterLow25.Length || binStart + globalSnippetBins >= masterFull25.Length)
             {
                 break;
             }
 
-            masterLowEnvelopes.Add((mStart, masterLow25.AsSpan(binStart, snippetBins).ToArray()));
-            masterFullEnvelopes.Add((mStart, masterFull25.AsSpan(binStart, snippetBins).ToArray()));
-            secondaryLowEnvelopes.Add((0.0, secondaryLow25));
-            secondaryFullEnvelopes.Add((0.0, secondaryFull25));
-
-            int pcmStart = (int)(mStart * AnalysisSampleRate);
-            int pcmLen = Math.Min((int)(snippetSec * AnalysisSampleRate), fullMasterPcm.Length - pcmStart);
-            if (pcmLen > AnalysisSampleRate * 4)
-            {
-                masterAnchorPcms.Add((mStart, fullMasterPcm.AsSpan(pcmStart, pcmLen).ToArray()));
-            }
+            mLowList.Add((mStart, masterLow25.AsSpan(binStart, globalSnippetBins).ToArray()));
+            mFullList.Add((mStart, masterFull25.AsSpan(binStart, globalSnippetBins).ToArray()));
+            sLowList.Add((0.0, secondaryLow25));
+            sFullList.Add((0.0, secondaryFull25));
         }
-
-        statusProgress?.Report($"Extrem-Präzise: Scanne {masterLowEnvelopes.Count} Ankerpunkte über gesamte Laufzeit…");
 
         List<double> candidateStretches = BuildCandidateStretchFactors(
             primarySource,
@@ -306,64 +301,345 @@ public sealed class AutoSyncAnalyzer
             masterDurationSec,
             additionalDurationSec);
 
-        // Tight 160 ms cluster tolerance prevents mid-episode commercial cuts from tilting PAL/NTSC stretch!
-        AutoSyncResult lowResult = EvaluateCandidatesFromEnvelopes(
-            masterLowEnvelopes,
-            secondaryLowEnvelopes,
-            candidateStretches,
-            CoarseEnvelopeRateHz,
-            stretchMode,
-            consistencyToleranceMs: 160.0,
-            allowFreeSlopeOverride: false);
+        AutoSyncResult lowCoarse = EvaluateCandidatesFromEnvelopes(
+            mLowList, sLowList, candidateStretches, CoarseEnvelopeRateHz, stretchMode,
+            consistencyToleranceMs: 160.0, allowFreeSlopeOverride: false);
+        AutoSyncResult fullCoarse = EvaluateCandidatesFromEnvelopes(
+            mFullList, sFullList, candidateStretches, CoarseEnvelopeRateHz, stretchMode,
+            consistencyToleranceMs: 160.0, allowFreeSlopeOverride: false);
 
-        AutoSyncResult fullResult = EvaluateCandidatesFromEnvelopes(
-            masterFullEnvelopes,
-            secondaryFullEnvelopes,
-            candidateStretches,
-            CoarseEnvelopeRateHz,
-            stretchMode,
-            consistencyToleranceMs: 160.0,
-            allowFreeSlopeOverride: false);
+        bool useLowpass = ScoreResultQuality(lowCoarse) >= ScoreResultQuality(fullCoarse);
+        AutoSyncResult winningCoarse = useLowpass ? lowCoarse : fullCoarse;
+        double stretch = winningCoarse.RecommendedSync.StretchFactor;
+        double baseCoarseOffsetMs = winningCoarse.RecommendedSync.OffsetMs;
 
-        AutoSyncResult coarse = SelectBestCoarseResult(lowResult, fullResult);
+        // Pass 2: Dense 6-second grid scan across entire episode within ±45s corridor
+        statusProgress?.Report("Extrem-Präzise: Scanne 6-Sekunden-Raster & lokalisiere Schnitte…");
+        double[] mGridEnv = useLowpass ? masterLow25 : masterFull25;
+        double[] sScaledEnv = ResampleEnvelope(useLowpass ? secondaryLow25 : secondaryFull25, stretch);
 
-        // Stage 2: 500 Hz (2 ms bins) + 3-point parabolic sub-sample interpolation (< 1-2 ms precision)
-        statusProgress?.Report("Extrem-Präzise: Verfeinere mit 500 Hz Sub-Sample-FFT (< 2 ms)…");
-        double fineOffsetMs = RefineFineOffset(
-            masterAnchorPcms,
-            fullSecondaryPcm,
-            coarse,
-            additionalDurationSec,
-            fineRateHz: UltraFineEnvelopeRateHz);
+        List<AnchorSyncMatch> denseMatches = ScanDenseGrid(
+            mGridEnv,
+            sScaledEnv,
+            masterDurationSec,
+            stretch,
+            baseCoarseOffsetMs,
+            gridStepSec: 6.0,
+            windowSec: 20.0,
+            corridorHalfSec: 45.0,
+            cancellationToken);
 
-        string? cutWarning = DetectCommercialCutWarning(coarse.Anchors, fineOffsetMs);
-        return BuildFinalResult(coarse, fineOffsetMs, stretchMode, cutWarning);
-    }
+        // Pass 3: Detect piecewise segments & refine each segment at 500 Hz (< 2 ms)
+        statusProgress?.Report("Extrem-Präzise: Verfeinere Segmente mit 500 Hz Sub-Sample-FFT…");
 
-    private static AutoSyncResult BuildFinalResult(
-        AutoSyncResult coarse,
-        double fineOffsetMs,
-        StretchMode stretchMode,
-        string? cutWarning = null)
-    {
-        double finalStretch = coarse.RecommendedSync.StretchFactor;
-        bool requiresStretch = Math.Abs(finalStretch - 1.0) >= 1e-5;
-        var finalSync = new SyncSettings(
-            OffsetMs: Math.Round(fineOffsetMs, 1),
-            StretchFactor: Math.Round(finalStretch, 7),
-            StretchMode: stretchMode);
+        List<(double StartMs, double CoarseOffsetMs, List<AnchorSyncMatch> SegmentAnchors)> segments =
+            SegmentDenseMatches(denseMatches, fullMasterPcm, baseCoarseOffsetMs);
 
-        string stretchNote = DescribeStretch(finalStretch);
-        string summary = string.Create(
-            CultureInfo.InvariantCulture,
-            $"Offset: {finalSync.OffsetMs:+0.#;-0.#;0} ms · Stretch: {finalSync.StretchFactor:0.######} ({stretchNote}) · Konfidenz: {coarse.ConfidenceScore * 100:0}%");
-
-        if (!string.IsNullOrWhiteSpace(cutWarning))
+        if (segments.Count == 0)
         {
-            summary = $"{summary}\n{cutWarning}";
+            segments.Add((0.0, baseCoarseOffsetMs, winningCoarse.Anchors.ToList()));
         }
 
-        return new AutoSyncResult(finalSync, requiresStretch, coarse.ConfidenceScore, summary, coarse.Anchors, cutWarning);
+        var refinedOffsets = new List<(double StartMs, double FineOffsetMs)>(segments.Count);
+        foreach ((double startMs, double segCoarseOffsetMs, List<AnchorSyncMatch> segAnchors) in segments)
+        {
+            List<AnchorSyncMatch> topSegAnchors = segAnchors
+                .OrderByDescending(a => a.ZScore * (0.5 + a.NormalizedCorrelation))
+                .Take(6)
+                .ToList();
+
+            var segMasterPcms = new List<(double MasterStartSec, short[] Pcm)>(topSegAnchors.Count);
+            foreach (AnchorSyncMatch a in topSegAnchors)
+            {
+                int pcmStart = (int)(a.MasterTimeSeconds * AnalysisSampleRate);
+                int pcmLen = Math.Min(20 * AnalysisSampleRate, fullMasterPcm.Length - pcmStart);
+                if (pcmLen > AnalysisSampleRate * 4)
+                {
+                    segMasterPcms.Add((a.MasterTimeSeconds, fullMasterPcm.AsSpan(pcmStart, pcmLen).ToArray()));
+                }
+            }
+
+            double fineOffset = RefineFineOffsetForAnchors(
+                segMasterPcms,
+                fullSecondaryPcm,
+                topSegAnchors,
+                segCoarseOffsetMs,
+                stretch,
+                additionalDurationSec,
+                UltraFineEnvelopeRateHz);
+
+            refinedOffsets.Add((startMs, Math.Round(fineOffset, 1)));
+        }
+
+        double initialOffsetMs = refinedOffsets[0].FineOffsetMs;
+        List<SyncCutPoint>? cutPoints = refinedOffsets.Count > 1
+            ? refinedOffsets.Skip(1).Select(r => new SyncCutPoint(Math.Round(r.StartMs), r.FineOffsetMs)).ToList()
+            : null;
+
+        var finalSync = new SyncSettings(
+            OffsetMs: initialOffsetMs,
+            StretchFactor: Math.Round(stretch, 7),
+            StretchMode: stretchMode,
+            CutPoints: cutPoints);
+
+        string? cutWarning = cutPoints is { Count: > 0 }
+            ? FormatSegmentCutSummary(initialOffsetMs, cutPoints)
+            : null;
+
+        string summary = FormatSummary(finalSync, winningCoarse.ConfidenceScore, cutWarning);
+        return new AutoSyncResult(
+            finalSync,
+            Math.Abs(stretch - 1.0) >= 1e-5,
+            winningCoarse.ConfidenceScore,
+            summary,
+            denseMatches.Count > 0 ? denseMatches : winningCoarse.Anchors,
+            cutWarning);
+    }
+
+    private static List<AnchorSyncMatch> ScanDenseGrid(
+        double[] masterEnv25,
+        double[] secondaryScaled25,
+        double masterDurationSec,
+        double stretch,
+        double centerOffsetMs,
+        double gridStepSec,
+        double windowSec,
+        double corridorHalfSec,
+        CancellationToken ct)
+    {
+        int windowBins = (int)(windowSec * CoarseEnvelopeRateHz);
+        int corridorHalfBins = (int)(corridorHalfSec * CoarseEnvelopeRateHz);
+        var matches = new List<AnchorSyncMatch>();
+
+        for (double mStart = 10.0; mStart + windowSec <= masterDurationSec - 15.0; mStart += gridStepSec)
+        {
+            ct.ThrowIfCancellationRequested();
+            int mBinStart = (int)(mStart * CoarseEnvelopeRateHz);
+            if (mBinStart + windowBins >= masterEnv25.Length)
+            {
+                break;
+            }
+
+            double expectedScaledPosSec = mStart - (centerOffsetMs / 1000.0);
+            int expectedBin = (int)(expectedScaledPosSec * CoarseEnvelopeRateHz);
+
+            int sBinStart = Math.Max(0, expectedBin - corridorHalfBins);
+            int sBinEnd = Math.Min(secondaryScaled25.Length, expectedBin + windowBins + corridorHalfBins);
+            if (sBinEnd - sBinStart <= windowBins + 10)
+            {
+                continue;
+            }
+
+            ReadOnlySpan<double> refSlice = masterEnv25.AsSpan(mBinStart, windowBins);
+            ReadOnlySpan<double> searchSlice = secondaryScaled25.AsSpan(sBinStart, sBinEnd - sBinStart);
+
+            (int bestLocalIdx, double ncc, double z) = FastFft.FindBestNormalizedMatch(refSlice, searchSlice);
+            double matchedScaledSec = (sBinStart + bestLocalIdx) / (double)CoarseEnvelopeRateHz;
+            double matchedSrcSec = matchedScaledSec / stretch;
+            double offsetMs = (mStart - matchedScaledSec) * 1000.0;
+
+            matches.Add(new AnchorSyncMatch(mStart, matchedSrcSec, offsetMs, ncc, z));
+        }
+
+        return matches;
+    }
+
+    internal static List<(double StartMs, double CoarseOffsetMs, List<AnchorSyncMatch> SegmentAnchors)> SegmentDenseMatches(
+        IReadOnlyList<AnchorSyncMatch> denseMatches,
+        short[]? fullMasterPcm,
+        double fallbackOffsetMs)
+    {
+        List<AnchorSyncMatch> reliable = denseMatches
+            .Where(a => a.ZScore >= 3.5 && a.NormalizedCorrelation >= 0.30)
+            .OrderBy(a => a.MasterTimeSeconds)
+            .ToList();
+
+        if (reliable.Count < 6)
+        {
+            reliable = denseMatches
+                .Where(a => a.ZScore >= 3.0 && a.NormalizedCorrelation >= 0.25)
+                .OrderBy(a => a.MasterTimeSeconds)
+                .ToList();
+        }
+
+        if (reliable.Count < 4)
+        {
+            return [(0.0, fallbackOffsetMs, reliable)];
+        }
+
+        // Seed Segment 0 from the first confirmed cluster (>= 3 out of 4 consecutive anchors agreeing)
+        // so an isolated noisy anchor near t=0 never poisons the initial baseline.
+        int seedIndex = 0;
+        double seedMedian = reliable[0].MeasuredOffsetMsAtAnchor;
+        for (int i = 0; i <= reliable.Count - 4; i++)
+        {
+            List<AnchorSyncMatch> window = reliable.Skip(i).Take(4).ToList();
+            double med = window.Select(a => a.MeasuredOffsetMsAtAnchor).OrderBy(v => v).ElementAt(2);
+            if (window.Count(a => Math.Abs(a.MeasuredOffsetMsAtAnchor - med) <= 200.0) >= 3)
+            {
+                seedIndex = i;
+                seedMedian = med;
+                break;
+            }
+        }
+
+        var orderedAll = denseMatches.OrderBy(a => a.MasterTimeSeconds).ToList();
+        var segments = new List<(double StartMs, double CoarseOffsetMs, List<AnchorSyncMatch> SegmentAnchors)>();
+        var currentAnchors = new List<AnchorSyncMatch>();
+        double currentSegmentStartMs = 0.0;
+        double currentMedian = seedMedian;
+
+        for (int i = seedIndex; i < reliable.Count; i++)
+        {
+            AnchorSyncMatch curr = reliable[i];
+            double diff = Math.Abs(curr.MeasuredOffsetMsAtAnchor - currentMedian);
+
+            if (diff > 200.0)
+            {
+                // Look ahead to verify a sustained shift: curr itself must match newMedian,
+                // and >= 4 of the next 5 (or all >= 3 at tail) reliable anchors must agree.
+                List<AnchorSyncMatch> lookahead = reliable.Skip(i).Take(5).ToList();
+                if (lookahead.Count >= 3)
+                {
+                    double newMedian = lookahead.Select(a => a.MeasuredOffsetMsAtAnchor).OrderBy(v => v).ElementAt(lookahead.Count / 2);
+                    int agreeingWithNew = lookahead.Count(a => Math.Abs(a.MeasuredOffsetMsAtAnchor - newMedian) <= 200.0);
+                    int requiredAgree = lookahead.Count >= 5 ? 4 : lookahead.Count;
+
+                    if (agreeingWithNew >= requiredAgree &&
+                        Math.Abs(curr.MeasuredOffsetMsAtAnchor - newMedian) <= 200.0 &&
+                        Math.Abs(newMedian - currentMedian) > 200.0 &&
+                        currentAnchors.Count >= 2)
+                    {
+                        segments.Add((currentSegmentStartMs, currentMedian, currentAnchors));
+
+                        double prevSec = currentAnchors[^1].MasterTimeSeconds;
+                        double nextSec = curr.MasterTimeSeconds;
+
+                        // Narrow gap using all dense matches (20s windows -> center near +10s)
+                        AnchorSyncMatch? tighterOld = orderedAll.LastOrDefault(a =>
+                            a.MasterTimeSeconds >= prevSec &&
+                            a.MasterTimeSeconds <= nextSec &&
+                            a.NormalizedCorrelation >= 0.25 &&
+                            Math.Abs(a.MeasuredOffsetMsAtAnchor - currentMedian) <= 200.0);
+                        if (tighterOld is not null)
+                        {
+                            prevSec = tighterOld.MasterTimeSeconds + 6.0;
+                        }
+
+                        AnchorSyncMatch? tighterNew = orderedAll.FirstOrDefault(a =>
+                            a.MasterTimeSeconds > prevSec - 6.0 &&
+                            a.MasterTimeSeconds <= nextSec &&
+                            a.NormalizedCorrelation >= 0.25 &&
+                            Math.Abs(a.MeasuredOffsetMsAtAnchor - newMedian) <= 200.0);
+                        double gapEnd = (tighterNew?.MasterTimeSeconds ?? nextSec) + 12.0;
+
+                        double cutSec = FindQuietestPauseInRange(fullMasterPcm, prevSec, gapEnd);
+
+                        currentSegmentStartMs = cutSec * 1000.0;
+                        currentAnchors = [curr];
+                        currentMedian = newMedian;
+                        continue;
+                    }
+                }
+
+                // Single outlier anchor: ignore without breaking segment
+                continue;
+            }
+
+            currentAnchors.Add(curr);
+            List<double> sorted = currentAnchors.Select(a => a.MeasuredOffsetMsAtAnchor).OrderBy(v => v).ToList();
+            currentMedian = sorted[sorted.Count / 2];
+        }
+
+        if (currentAnchors.Count > 0)
+        {
+            segments.Add((currentSegmentStartMs, currentMedian, currentAnchors));
+        }
+
+        // Collapse any short sandwich blip (e.g., an instrumental break whose neighbors have the same offset)
+        for (int s = segments.Count - 2; s >= 1; s--)
+        {
+            if (segments[s].SegmentAnchors.Count < 6 &&
+                Math.Abs(segments[s - 1].CoarseOffsetMs - segments[s + 1].CoarseOffsetMs) <= 200.0)
+            {
+                segments[s - 1].SegmentAnchors.AddRange(segments[s + 1].SegmentAnchors);
+                segments.RemoveAt(s + 1);
+                segments.RemoveAt(s);
+            }
+        }
+
+        return segments;
+    }
+
+    internal static double FindQuietestPauseInRange(short[]? pcm8k, double startSec, double endSec)
+    {
+        double mid = (startSec + endSec) * 0.5;
+        if (pcm8k is null || pcm8k.Length == 0 || endSec <= startSec + 0.5)
+        {
+            return mid;
+        }
+
+        // Scan 200ms windows inside [startSec, endSec + 10s] to snap cut onto a commercial silence/pause
+        double scanStart = Math.Max(0.0, startSec);
+        double scanEnd = Math.Min(pcm8k.Length / (double)AnalysisSampleRate, endSec + 8.0);
+        const int winSamples = AnalysisSampleRate / 5; // 200 ms
+
+        int s0 = (int)(scanStart * AnalysisSampleRate);
+        int s1 = (int)(scanEnd * AnalysisSampleRate) - winSamples;
+        if (s1 <= s0)
+        {
+            return mid;
+        }
+
+        double minEnergy = double.MaxValue;
+        int bestSample = (s0 + s1) / 2;
+
+        for (int idx = s0; idx <= s1; idx += winSamples / 2)
+        {
+            double energy = 0.0;
+            for (int j = 0; j < winSamples; j++)
+            {
+                double v = pcm8k[idx + j];
+                energy += v * v;
+            }
+
+            if (energy < minEnergy)
+            {
+                minEnergy = energy;
+                bestSample = idx + (winSamples / 2);
+            }
+        }
+
+        return bestSample / (double)AnalysisSampleRate;
+    }
+
+    private static string FormatSummary(SyncSettings sync, double confidence, string? cutNote)
+    {
+        string stretchNote = DescribeStretch(sync.StretchFactor);
+        string baseLine = sync.CutPoints is { Count: > 0 } cuts
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"{cuts.Count + 1} Segmente · Start: {sync.OffsetMs:+0.#;-0.#;0} ms · Stretch: {sync.StretchFactor:0.######} ({stretchNote}) · Konfidenz: {confidence * 100:0}%")
+            : string.Create(
+                CultureInfo.InvariantCulture,
+                $"Offset: {sync.OffsetMs:+0.#;-0.#;0} ms · Stretch: {sync.StretchFactor:0.######} ({stretchNote}) · Konfidenz: {confidence * 100:0}%");
+
+        return string.IsNullOrWhiteSpace(cutNote) ? baseLine : $"{baseLine}\n{cutNote}";
+    }
+
+    private static string FormatSegmentCutSummary(double initialOffsetMs, IReadOnlyList<SyncCutPoint> cuts)
+    {
+        var parts = new List<string>(cuts.Count);
+        double prevOffset = initialOffsetMs;
+        foreach (SyncCutPoint cut in cuts)
+        {
+            TimeSpan ts = TimeSpan.FromMilliseconds(cut.MasterStartMs);
+            double delta = cut.OffsetMs - prevOffset;
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"ab {ts:mm\\:ss}: {cut.OffsetMs:+0.#;-0.#;0} ms (Δ {delta:+0.#;-0.#;0} ms)"));
+            prevOffset = cut.OffsetMs;
+        }
+
+        return $"✂ Automatisch gesetzte Schnitt-Korrekturen: {string.Join(" | ", parts)}";
     }
 
     public static string? DetectCommercialCutWarning(IReadOnlyList<AnchorSyncMatch> anchors, double primaryOffsetMs)
@@ -493,11 +769,7 @@ public sealed class AutoSyncAnalyzer
             StretchFactor: Math.Round(bestStretch, 7),
             StretchMode: stretchMode);
 
-        string stretchNote = DescribeStretch(bestStretch);
-        string summary = string.Create(
-            CultureInfo.InvariantCulture,
-            $"Offset: {recommended.OffsetMs:+0.#;-0.#;0} ms · Stretch: {recommended.StretchFactor:0.######} ({stretchNote}) · Konfidenz: {confidence * 100:0}%");
-
+        string summary = FormatSummary(recommended, confidence, null);
         return new AutoSyncResult(recommended, requiresStretch, confidence, summary, bestAnchors);
     }
 
@@ -619,20 +891,20 @@ public sealed class AutoSyncAnalyzer
         return score;
     }
 
-    private static double RefineFineOffset(
+    private static double RefineFineOffsetForAnchors(
         IReadOnlyList<(double MasterStartSec, short[] Pcm)> masterAnchors,
         short[] fullSecondaryPcm,
-        AutoSyncResult coarse,
+        IReadOnlyList<AnchorSyncMatch> anchors,
+        double coarseOffsetMs,
+        double stretch,
         double additionalDurationSec,
         int fineRateHz)
     {
-        double stretch = coarse.RecommendedSync.StretchFactor;
-        double coarseOffsetMs = coarse.RecommendedSync.OffsetMs;
         var weightedOffsets = new List<(double OffsetMs, double Weight)>();
 
         foreach ((double masterStartSec, short[] masterPcm) in masterAnchors)
         {
-            AnchorSyncMatch? anchorMatch = coarse.Anchors.FirstOrDefault(a => Math.Abs(a.MasterTimeSeconds - masterStartSec) < 0.5);
+            AnchorSyncMatch? anchorMatch = anchors.FirstOrDefault(a => Math.Abs(a.MasterTimeSeconds - masterStartSec) < 0.5);
             if (anchorMatch is not null && Math.Abs(anchorMatch.MeasuredOffsetMsAtAnchor - coarseOffsetMs) > 600.0)
             {
                 continue;
@@ -674,7 +946,6 @@ public sealed class AutoSyncAnalyzer
             return coarseOffsetMs;
         }
 
-        // Median of high-confidence fine measurements (robust against any single noisy anchor)
         weightedOffsets.Sort((a, b) => a.OffsetMs.CompareTo(b.OffsetMs));
         return weightedOffsets[weightedOffsets.Count / 2].OffsetMs;
     }

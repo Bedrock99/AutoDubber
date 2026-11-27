@@ -273,4 +273,40 @@ public sealed class AutoSyncAnalyzerTests
         await process.WaitForExitAsync();
         Assert.True(process.ExitCode == 0, $"ffmpeg failed ({process.ExitCode}): {stderr}");
     }
+
+    [Fact]
+    public void SegmentDenseMatches_SplitsAtConfirmedOffsetJumpAndSnapsToSilence()
+    {
+        // Build 17 dense anchors: 8 at +1000ms, 1 single outlier at -5000ms, 8 at +1750ms
+        var matches = new List<AnchorSyncMatch>();
+        for (int i = 0; i < 8; i++)
+        {
+            matches.Add(new AnchorSyncMatch(60 + (i * 6), 59 + (i * 6), 1000.0, 0.72, 6.5));
+        }
+
+        // Single outlier that must be ignored rather than splitting
+        matches.Add(new AnchorSyncMatch(108, 113, -5000.0, 0.45, 3.8));
+
+        for (int i = 0; i < 8; i++)
+        {
+            double mSec = 120 + (i * 6);
+            matches.Add(new AnchorSyncMatch(mSec, mSec - 1.75, 1750.0, 0.75, 6.8));
+        }
+
+        // 180 seconds of 8kHz audio with loud audio everywhere EXCEPT dead silence around t = 114.0s
+        var pcm = new short[180 * 8000];
+        Array.Fill(pcm, (short)12000);
+        int silentStart = (int)(113.5 * 8000);
+        int silentEnd = (int)(114.5 * 8000);
+        Array.Clear(pcm, silentStart, silentEnd - silentStart);
+
+        List<(double StartMs, double CoarseOffsetMs, List<AnchorSyncMatch> SegmentAnchors)> segments =
+            AutoSyncAnalyzer.SegmentDenseMatches(matches, pcm, 1000.0);
+
+        Assert.Equal(2, segments.Count);
+        Assert.Equal(0.0, segments[0].StartMs);
+        Assert.InRange(segments[0].CoarseOffsetMs, 990.0, 1010.0);
+        Assert.InRange(segments[1].StartMs, 113_300.0, 114_700.0);
+        Assert.InRange(segments[1].CoarseOffsetMs, 1740.0, 1760.0);
+    }
 }

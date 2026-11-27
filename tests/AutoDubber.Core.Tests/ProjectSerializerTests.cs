@@ -47,6 +47,23 @@ public sealed class ProjectSerializerTests
         Assert.Equal(-350, restored.AdditionalSources[0].Sync.OffsetMs);
         Assert.Equal(StretchMode.PreservePitch, restored.AdditionalSources[0].Sync.StretchMode);
 
+        // Verify CutPoints round-trip cleanly too
+        var syncWithCuts = new SyncSettings(
+            OffsetMs: 8200,
+            StretchFactor: 1.0427,
+            StretchMode: StretchMode.PreservePitch,
+            CutPoints: [new SyncCutPoint(760_000, 8980), new SyncCutPoint(1_200_000, 9400)]);
+        project.AdditionalSources[0].Sync = syncWithCuts;
+        string jsonCuts = ProjectSerializer.Serialize(project, audioOptions, copyChapters: false, lastOutputPath: null);
+        (DubProject restoredCuts, _, _, _) = ProjectSerializer.Deserialize(jsonCuts);
+        IReadOnlyList<SyncCutPoint>? cuts = restoredCuts.AdditionalSources[0].Sync.CutPoints;
+        Assert.NotNull(cuts);
+        Assert.Equal(2, cuts!.Count);
+        Assert.Equal(760_000, cuts[0].MasterStartMs);
+        Assert.Equal(8980, cuts[0].OffsetMs);
+        Assert.Equal(1_200_000, cuts[1].MasterStartMs);
+        Assert.Equal(9400, cuts[1].OffsetMs);
+
         Assert.Equal("eac3", restoredAudio.Codec);
         Assert.Equal(640, restoredAudio.BitrateKbps);
         Assert.False(copyChapters);
