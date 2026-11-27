@@ -345,6 +345,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 AdditionalMediaSource entry = _project.AddAdditionalSource(source);
 
                 var vm = new AdditionalSourceViewModel(entry, AdditionalSources.Count + 1, OnAdditionalSyncChanged);
+                vm.UpdateMasterDuration(_project.PrimarySource?.Duration);
                 AdditionalSources.Add(vm);
                 SelectedAdditionalSource = vm;
                 addedAny = true;
@@ -434,17 +435,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     }
 
     [RelayCommand]
-    private void RemoveSelectedCut()
+    private void RemoveCutSegment(SyncSegmentItemViewModel? item = null)
     {
-        if (SelectedAdditionalSource?.SelectedSegment is not { IsBaseSegment: false } cut)
+        SyncSegmentItemViewModel? target = item ?? SelectedAdditionalSource?.SelectedSegment;
+        if (SelectedAdditionalSource is null || target is not { IsBaseSegment: false })
         {
             return;
         }
 
-        string label = cut.HeaderLabel;
-        if (SelectedAdditionalSource.RemoveCutPoint(cut))
+        string label = target.RangeText;
+        if (SelectedAdditionalSource.RemoveCutPoint(target))
         {
-            StatusText = $"Schnitt-Segment {label} entfernt.";
+            StatusText = $"Schnitt-Segment entfernt ({label}).";
             if (ShowWaveform)
             {
                 RenderWaveformFromCaches(_currentMasterPosition);
@@ -453,14 +455,20 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     }
 
     [RelayCommand]
-    private async Task JumpToSelectedSegmentAsync()
+    private async Task JumpToSegmentAsync(SyncSegmentItemViewModel? item = null)
     {
-        if (_project.PrimarySource is null || SelectedAdditionalSource?.SelectedSegment is not { } seg)
+        SyncSegmentItemViewModel? targetSeg = item ?? SelectedAdditionalSource?.SelectedSegment;
+        if (_project.PrimarySource is null || targetSeg is null)
         {
             return;
         }
 
-        TimeSpan target = TimeSpan.FromMilliseconds(Math.Max(0.0, seg.MasterStartMs));
+        if (SelectedAdditionalSource is not null)
+        {
+            SelectedAdditionalSource.SelectedSegment = targetSeg;
+        }
+
+        TimeSpan target = TimeSpan.FromMilliseconds(Math.Max(0.0, targetSeg.MasterStartMs));
         await StartPreviewAtAsync(target);
     }
 
@@ -479,48 +487,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         if (SelectedAdditionalSource is null) return;
         SelectedAdditionalSource.ApplySyncSilently(SyncSettings.Identity);
         RequestDebouncedPreviewReload();
-    }
-
-    [RelayCommand]
-    private void CaptureMasterPoint1()
-    {
-        if (SelectedAdditionalSource is null) return;
-        SelectedAdditionalSource.CalMaster1 = FormatPreciseTime(_currentMasterPosition);
-    }
-
-    [RelayCommand]
-    private void CaptureMasterPoint2()
-    {
-        if (SelectedAdditionalSource is null) return;
-        SelectedAdditionalSource.CalMaster2 = FormatPreciseTime(_currentMasterPosition);
-    }
-
-    [RelayCommand]
-    private void ApplyTwoPointCalibration()
-    {
-        if (SelectedAdditionalSource is null) return;
-
-        try
-        {
-            TimeSpan m1 = ParseTimeInput(SelectedAdditionalSource.CalMaster1);
-            TimeSpan s1 = ParseTimeInput(SelectedAdditionalSource.CalSource1);
-            TimeSpan m2 = ParseTimeInput(SelectedAdditionalSource.CalMaster2);
-            TimeSpan s2 = ParseTimeInput(SelectedAdditionalSource.CalSource2);
-
-            StretchMode mode = SelectedAdditionalSource.PreservePitch
-                ? StretchMode.PreservePitch
-                : StretchMode.SpeedAndPitch;
-
-            SyncSettings calibrated = SyncMath.FromTwoPointCalibration(m1, s1, m2, s2, mode);
-            SelectedAdditionalSource.ApplySyncSilently(calibrated);
-            RequestDebouncedPreviewReload(immediate: true);
-            StatusText = string.Create(CultureInfo.InvariantCulture,
-                $"2-Punkt-Sync: Offset {calibrated.OffsetMs:0.##} ms, Stretch {calibrated.StretchFactor:0.######}");
-        }
-        catch (Exception ex)
-        {
-            StatusText = $"Kalibrierungsfehler: {ex.Message}";
-        }
     }
 
     [RelayCommand]
@@ -762,10 +728,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             AdditionalSources.Clear();
             for (int i = 0; i < _project.AdditionalSources.Count; i++)
             {
-                AdditionalSources.Add(new AdditionalSourceViewModel(
+                var vm = new AdditionalSourceViewModel(
                     _project.AdditionalSources[i],
                     i + 1,
-                    OnAdditionalSyncChanged));
+                    OnAdditionalSyncChanged);
+                vm.UpdateMasterDuration(_project.PrimarySource?.Duration);
+                AdditionalSources.Add(vm);
             }
             SelectedAdditionalSource = AdditionalSources.FirstOrDefault();
 
@@ -805,6 +773,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         double totalSec = source.Duration?.TotalSeconds ?? 0;
         TimelineMaximum = totalSec > 0 ? totalSec : 100;
         TotalTimeText = FormatTime(source.Duration ?? TimeSpan.Zero);
+
+        foreach (AdditionalSourceViewModel add in AdditionalSources)
+        {
+            add.UpdateMasterDuration(source.Duration);
+        }
     }
 
     private void RebuildTrackViewModels()
@@ -1219,22 +1192,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         });
     }
 
-    internal static TimeSpan ParseTimeInput(string raw)
-    {
-        string trimmed = raw.Trim().Replace(',', '.');
-        if (double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds))
-        {
-            return TimeSpan.FromSeconds(seconds);
-        }
-
-        if (TimeSpan.TryParse(trimmed, CultureInfo.InvariantCulture, out TimeSpan parsed))
-        {
-            return parsed;
-        }
-
-        throw new FormatException($"Ungültiges Zeitformat: '{raw}' (erwartet HH:MM:SS.mmm oder Sekunden).");
-    }
-
     private static string SuggestOutputPath(string primaryPath)
     {
         string dir = Path.GetDirectoryName(primaryPath) ?? string.Empty;
@@ -1244,9 +1201,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     private static string FormatTime(TimeSpan ts) =>
         ts < TimeSpan.Zero ? "00:00:00" : ts.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture);
-
-    private static string FormatPreciseTime(TimeSpan ts) =>
-        ts < TimeSpan.Zero ? "00:00:00.000" : ts.ToString(@"hh\:mm\:ss\.fff", CultureInfo.InvariantCulture);
 
     public async ValueTask DisposeAsync()
     {
