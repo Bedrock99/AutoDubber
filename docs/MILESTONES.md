@@ -7,7 +7,7 @@ Letzte Aktualisierung: **2026-11-27**
 | **M0** | Konzept & Dokumentations-Basis | `done` |
 | **M1** | Solution-Setup, Domain-Modell & FFprobe-Inspektion | `done` |
 | **M2** | Single-Pipeline-Compiler & MKV-Export | `done` |
-| **M3** | Live-Vorschau über dieselbe Pipeline (`libmpv` + Pipe) | `planned` |
+| **M3** | Live-Vorschau über dieselbe Pipeline (`libmpv` + Pipe) | `done` |
 | **M4** | Avalonia Desktop-UI, Drag & Drop & Sync-Werkzeuge | `planned` |
 | **M5** | Erweiterte Sync-Hilfen (A/B Stereo-Compare & Wellenform) | `planned` |
 | **M6** | Batch-Workflow, Feinschliff & Cross-Platform-Packaging | `planned` |
@@ -54,16 +54,19 @@ Letzte Aktualisierung: **2026-11-27**
 
 ---
 
-## M3 — Live-Vorschau über dieselbe Pipeline (`libmpv` + Pipe) (`planned`)
+## M3 — Live-Vorschau über dieselbe Pipeline (`libmpv` + Pipe) (`done`)
 - **Ziel**: Eingebettete Live-Vorschau in Avalonia, die **dieselbe `PipelineSpec`** wie der Export verwendet.
-- **Aufgaben**:
-  1. Cross-Platform `libmpv`-Wrapper und Avalonia-Video-Control integrieren (inkl. klarer Bereitstellung/Erkennung der nativen `libmpv`-Bibliothek auf Windows, Linux, macOS).
-  2. `PreviewStreamSession` bauen: Nutzt `MediaPipelineCompiler.CompileForPreview(project, seekTime)`, startet `ffmpeg` mit berechnetem Input-Seek $t_{\text{src}} = (T - \Delta t)/s$ pro Quelle und streamt `-f matroska pipe:1` direkt in `libmpv`.
-  3. Live-Spurumschaltung im Player implementieren (zeigt ausschließlich die ausgewählten Audio- & Untertitelspuren).
-  4. Debounced Auto-Reload bei Änderung von Offset, Stretch oder Spurenauswahl unter Beibehaltung der aktuellen Wiedergabeposition $T$.
-- **Akzeptanzkriterien**:
-  - Seek auf beliebige Zeitposition $T$ startet die Vorschau zügig (< 1 s bei lokalem Material) mit korrektem Audio- und Untertitel-Sync.
-  - Umschalten zwischen den ausgewählten Audio- und Untertitelspuren funktioniert live im Player.
+- **Umgesetzt**:
+  1. Cross-Platform `LibMpvLibrary` + `LibMpvPlayer` (`NativeLibrary` P/Invoke) und `MpvVideoView` (`NativeControlHost` mit `--wid`) implementiert; Windows erhält `libmpv-2.dll` automatisch über `Endpne.LibMPV.Windows` (`0.41.0`), Linux/macOS laden System-`libmpv`.
+  2. `SubtitlePreparationService` extrahiert (geteilt zwischen `MkvExporter` und `PreviewStreamSession`).
+  3. `PreviewStreamSession` implementiert: Kompiliert über `MediaPipelineCompiler` mit Input-Seek $t_{\text{src}} = (T - \Delta t)/s$ pro Quelle und streamt `-f matroska pipe:1` über eine lokale Loopback-HTTP-Pipe (`Accept-Ranges: none`) direkt in `libmpv`.
+  4. `PreviewCoordinator` mit serialisiertem Teardown und Debounced-Reload (250 ms) bei Parameteränderungen implementiert.
+  5. Interaktive M3-Vorschau-Oberfläche in `MainWindow` verdrahtet (Haupt-/Zusatzdatei laden, Timeline-Seek, Play/Pause, Frame-Step `±1`, Audio-/Untertitel-Spurwahl nur aus Output-Spuren, Offset/Stretch/PAL-Preset).
+  6. Integrationstests (`PreviewStreamSessionTests`) erstellt.
+- **Verifiziert**:
+  - `dotnet build` mit `0` Warnungen und `0` Fehlern.
+  - `dotnet test` mit `22/22` bestandenen Tests (inkl. HTTP-Matroska-Stream-Validierung mit EBML-Header & Stream-Inspektion und `PreviewCoordinator`-Debounce-Test).
+  - `libmpv-2.dll` nativer Ladetest erfolgreich (`LoadLibrary` Handle gültig).
 
 ---
 

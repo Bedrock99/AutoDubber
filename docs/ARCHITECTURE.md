@@ -96,11 +96,12 @@ AutoDubber.slnx
 │   │   ├── Inspection/FFprobeInspector.cs # Stream-, FPS-, Kapitel-, Disposition- & Tag-Analyse
 │   │   ├── Subtitles/SubtitleTimeTransformer.cs # SRT & ASS/SSA Timecode-Transformation
 │   │   ├── Pipeline/MediaPipelineCompiler.cs    # Single Source of Truth (PipelineSpec für Preview & Export)
-│   │   └── Execution/MkvExporter.cs             # Sub-Vorbereitung, MKV-Export mit -progress & Cancellation (+ M3 PreviewStreamSession)
+│   │   └── Execution/                           # MkvExporter, SubtitlePreparationService, PreviewStreamSession, PreviewCoordinator
 │   └── AutoDubber.Desktop/           # Avalonia UI 11.3.23 (.NET 10, Win/macOS/Linux)
+│       ├── Player/                   # LibMpvLibrary (Cross-Platform Loader), LibMpvPlayer
 │       ├── ViewModels/               # (M4) MainWindowViewModel, TrackViewModel, SyncViewModel
-│       ├── Views/                    # MainWindow + (M3) LibMpvVideoView
+│       ├── Views/                    # MainWindow + MpvVideoView (NativeControlHost)
 │       └── Services/                 # (M4) DragDrop, ProjectStorage, Dialogs
 └── tests/
-    └── AutoDubber.Core.Tests/        # xUnit-Tests (FFprobeInspector, SyncMath, Subtitles, PipelineCompiler, MkvExporter)
+    └── AutoDubber.Core.Tests/        # xUnit-Tests (FFprobeInspector, SyncMath, Subtitles, PipelineCompiler, MkvExporter, PreviewStreamSession)
 ```

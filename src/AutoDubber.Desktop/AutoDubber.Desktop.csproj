@@ -7,7 +7,14 @@
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <MpvWindowsX64Enabled Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Windows)))' != 'true'">false</MpvWindowsX64Enabled>
+    <MpvWindowsArm64Enabled Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Windows)))' != 'true'">false</MpvWindowsArm64Enabled>
   </PropertyGroup>
+
+  <ItemGroup>
+    <MpvWindowsX64IncludeFiles Include="libmpv-2.dll" />
+    <MpvWindowsArm64IncludeFiles Include="libmpv-2.dll" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="11.3.23" />
@@ -15,6 +22,7 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.23" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Endpne.LibMPV.Windows" Version="0.41.0" />
   </ItemGroup>
 
   <ItemGroup>

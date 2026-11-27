@@ -1,13 +1,74 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:AutoDubber.Desktop.Views"
         x:Class="AutoDubber.Desktop.MainWindow"
-        Title="AutoDubber"
+        Title="AutoDubber — Live Preview (M3)"
         Width="1280"
-        Height="800">
-  <Grid Margin="24">
-    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8">
-      <TextBlock Text="AutoDubber" FontSize="28" FontWeight="SemiBold" HorizontalAlignment="Center" />
-      <TextBlock Text="M1 Grundgerüst — Desktop-UI folgt in M3/M4." Opacity="0.7" HorizontalAlignment="Center" />
-    </StackPanel>
+        Height="800"
+        MinWidth="900"
+        MinHeight="600">
+  <Grid RowDefinitions="Auto,*,Auto" Margin="12" RowSpacing="10">
+    <!-- Top source & quick sync bar (M3 preview test shell; full UI in M4) -->
+    <Border Grid.Row="0" Padding="10" CornerRadius="6" BorderThickness="1" BorderBrush="#33888888">
+      <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8" RowDefinitions="Auto,Auto" RowSpacing="8">
+        <Button Grid.Row="0" Grid.Column="0" Content="Hauptdatei wählen..." Click="OnSelectPrimaryClick" />
+        <TextBlock Grid.Row="0" Grid.Column="1" x:Name="PrimaryPathText" Text="Keine Hauptdatei geladen" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+        <Button Grid.Row="0" Grid.Column="2" Content="Zusatzdatei wählen..." Click="OnSelectAdditionalClick" />
+        <TextBlock Grid.Row="0" Grid.Column="3" Grid.ColumnSpan="4" x:Name="AdditionalPathText" Text="Keine Zusatzdatei geladen" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+
+        <StackPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="7" Orientation="Horizontal" Spacing="10">
+          <TextBlock Text="Offset (ms):" VerticalAlignment="Center" />
+          <TextBox x:Name="OffsetBox" Text="0" Width="90" KeyDown="OnSyncInputKeyDown" />
+          <Button Content="-100ms" Click="OnNudgeOffsetMinus100" />
+          <Button Content="+100ms" Click="OnNudgeOffsetPlus100" />
+          <TextBlock Text="Stretch:" VerticalAlignment="Center" Margin="8,0,0,0" />
+          <TextBox x:Name="StretchBox" Text="1.0" Width="95" KeyDown="OnSyncInputKeyDown" />
+          <Button Content="25 → 23,976" Click="OnPresetPalToNtscClick" />
+          <Button Content="Sync anwenden" Click="OnApplySyncClick" FontWeight="SemiBold" />
+          <TextBlock x:Name="StatusText" Text="Bereit" VerticalAlignment="Center" Opacity="0.75" Margin="12,0,0,0" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- Video viewport -->
+    <Border Grid.Row="1" Background="#000000" CornerRadius="6" ClipToBounds="True">
+      <Grid>
+        <views:MpvVideoView x:Name="VideoView" />
+        <TextBlock x:Name="PlayerErrorBanner"
+                   IsVisible="False"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center"
+                   TextWrapping="Wrap"
+                   MaxWidth="640"
+                   Foreground="#FFCC66"
+                   Margin="24" />
+      </Grid>
+    </Border>
+
+    <!-- Transport & active output track selection -->
+    <Border Grid.Row="2" Padding="10" CornerRadius="6" BorderThickness="1" BorderBrush="#33888888">
+      <Grid RowDefinitions="Auto,Auto" RowSpacing="8">
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
+          <TextBlock Grid.Column="0" x:Name="CurrentTimeText" Text="00:00:00" VerticalAlignment="Center" FontFamily="Consolas,Monospace" />
+          <Slider Grid.Column="1"
+                  x:Name="TimelineSlider"
+                  Minimum="0"
+                  Maximum="100"
+                  Value="0"
+                  PointerReleased="OnTimelinePointerReleased" />
+          <TextBlock Grid.Column="2" x:Name="TotalTimeText" Text="00:00:00" VerticalAlignment="Center" FontFamily="Consolas,Monospace" />
+        </Grid>
+
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+          <Button x:Name="PlayPauseButton" Content="Play / Pause" Click="OnPlayPauseClick" />
+          <Button Content="-1 Frame" Click="OnFrameBackClick" />
+          <Button Content="+1 Frame" Click="OnFrameForwardClick" />
+          <TextBlock Text="Audio:" VerticalAlignment="Center" Margin="12,0,0,0" />
+          <ComboBox x:Name="AudioTrackCombo" MinWidth="220" SelectionChanged="OnAudioTrackSelectionChanged" />
+          <TextBlock Text="Untertitel:" VerticalAlignment="Center" Margin="8,0,0,0" />
+          <ComboBox x:Name="SubtitleTrackCombo" MinWidth="220" SelectionChanged="OnSubtitleTrackSelectionChanged" />
+        </StackPanel>
+      </Grid>
+    </Border>
   </Grid>
 </Window>

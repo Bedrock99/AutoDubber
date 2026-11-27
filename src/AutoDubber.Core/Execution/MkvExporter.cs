@@ -1,9 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Text;
 using AutoDubber.Core.Models;
 using AutoDubber.Core.Pipeline;
-using AutoDubber.Core.Subtitles;
 using AutoDubber.Core.Tools;
 
 namespace AutoDubber.Core.Execution;
@@ -33,6 +31,7 @@ public sealed class MkvExporter
 {
     private readonly string _ffmpegPath;
     private readonly MediaPipelineCompiler _compiler;
+    private readonly SubtitlePreparationService _subtitleService;
 
     public MkvExporter(string? ffmpegPathOverride = null, MediaPipelineCompiler? compiler = null)
     {
@@ -40,32 +39,16 @@ public sealed class MkvExporter
             ?? throw new FileNotFoundException(
                 "ffmpeg executable was not found in PATH or at the configured override path.");
         _compiler = compiler ?? new MediaPipelineCompiler();
+        _subtitleService = new SubtitlePreparationService(_ffmpegPath);
     }
 
     /// <summary>
     /// Prepares temporary subtitle artifacts on disk (extracting from container if needed and resyncing timestamps).
     /// </summary>
-    public async Task PrepareSubtitlesAsync(
+    public Task PrepareSubtitlesAsync(
         IEnumerable<SubtitlePreparationTask> tasks,
-        CancellationToken cancellationToken = default)
-    {
-        foreach (SubtitlePreparationTask task in tasks)
-        {
-            string? dir = Path.GetDirectoryName(task.OutputPath);
-            if (!string.IsNullOrEmpty(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
-            bool isAss = task.OutputPath.EndsWith(".ass", StringComparison.OrdinalIgnoreCase);
-            string rawContent = await ExtractSubtitleContentAsync(task, isAss, cancellationToken).ConfigureAwait(false);
-            string transformed = isAss
-                ? SubtitleTimeTransformer.TransformAss(rawContent, task.Sync)
-                : SubtitleTimeTransformer.TransformSrt(rawContent, task.Sync);
-
-            await File.WriteAllTextAsync(task.OutputPath, transformed, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
-        }
-    }
+        CancellationToken cancellationToken = default) =>
+        _subtitleService.PrepareAllAsync(tasks, cancellationToken);
 
     /// <summary>
     /// Compiles and executes the full MKV export for <paramref name="project"/>.
@@ -140,68 +123,6 @@ public sealed class MkvExporter
         {
             TryDeleteFile(tempOutputPath);
             TryDeleteDirectory(workDir);
-        }
-    }
-
-    private async Task<string> ExtractSubtitleContentAsync(
-        SubtitlePreparationTask task,
-        bool isAss,
-        CancellationToken cancellationToken)
-    {
-        string ext = Path.GetExtension(task.SourceFilePath);
-        bool isDirectTextFile =
-            (isAss && (ext.Equals(".ass", StringComparison.OrdinalIgnoreCase) || ext.Equals(".ssa", StringComparison.OrdinalIgnoreCase))) ||
-            (!isAss && ext.Equals(".srt", StringComparison.OrdinalIgnoreCase));
-
-        if (isDirectTextFile)
-        {
-            return await File.ReadAllTextAsync(task.SourceFilePath, cancellationToken).ConfigureAwait(false);
-        }
-
-        string tempExtracted = task.OutputPath + ".raw" + (isAss ? ".ass" : ".srt");
-        try
-        {
-            using var process = new Process
-            {
-                StartInfo = new ProcessStartInfo
-                {
-                    FileName = _ffmpegPath,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                }
-            };
-
-            process.StartInfo.ArgumentList.Add("-y");
-            process.StartInfo.ArgumentList.Add("-i");
-            process.StartInfo.ArgumentList.Add(task.SourceFilePath);
-            process.StartInfo.ArgumentList.Add("-map");
-            process.StartInfo.ArgumentList.Add($"0:{task.SourceStreamIndex}");
-            process.StartInfo.ArgumentList.Add("-c:s");
-            process.StartInfo.ArgumentList.Add(isAss ? "ass" : "srt");
-            process.StartInfo.ArgumentList.Add(tempExtracted);
-
-            if (!process.Start())
-            {
-                throw new InvalidOperationException("Failed to start ffmpeg for subtitle extraction.");
-            }
-
-            Task<string> stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-            string stderr = await stderrTask.ConfigureAwait(false);
-
-            if (process.ExitCode != 0)
-            {
-                throw new InvalidOperationException(
-                    $"Failed to extract subtitle stream {task.SourceStreamIndex} from '{task.SourceFilePath}': {stderr}");
-            }
-
-            return await File.ReadAllTextAsync(tempExtracted, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            TryDeleteFile(tempExtracted);
         }
     }
 

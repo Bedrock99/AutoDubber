@@ -22,14 +22,14 @@
 
 ## Aktueller Stand (Snapshot)
 
-- **Aktuelle Phase**: **M2 abgeschlossen** (Single-Pipeline-Compiler, SRT/ASS-Timecode-Resync & MKV-Export implementiert und getestet).
-- **Nächster Meilenstein**: **M3 — Live-Vorschau über dieselbe Pipeline (`libmpv` + Pipe)**
+- **Aktuelle Phase**: **M3 abgeschlossen** (Live-Vorschau über `PreviewStreamSession`, `PreviewCoordinator`, `LibMpvPlayer` & `MpvVideoView` in Avalonia implementiert).
+- **Nächster Meilenstein**: **M4 — Avalonia Desktop-UI, Drag & Drop & Sync-Werkzeuge**
 - **Verifizierte Umgebung**:
   - `.NET SDK`: `10.0.401`
   - `ffmpeg` & `ffprobe`: `9.0.1` im `PATH` vorhanden (inkl. `librubberband` und `libass`)
-  - `libmpv` / `mpv`: noch nicht im `PATH` vorhanden (Integration folgt in M3)
+  - `libmpv`: unter Windows via NuGet-Paket `Endpne.LibMPV.Windows 0.41.0` (`libmpv/win-x64/libmpv-2.dll`, Ladetest erfolgreich); unter Linux/macOS über System-`libmpv` (`libmpv.so.2` / `libmpv.2.dylib`)
 - **Code-Status**:
-  - `AutoDubber.slnx` mit `AutoDubber.Core`, `AutoDubber.Desktop` (Avalonia `11.3.23`, `CommunityToolkit.Mvvm` `8.4.2`) und `AutoDubber.Core.Tests` (`20/20` Tests bestanden inkl. echtem FFmpeg-MKV-Export, Preview-Seek-Validierung und FFprobe-Inspektion).
+  - `AutoDubber.slnx` mit `AutoDubber.Core`, `AutoDubber.Desktop` (Avalonia `11.3.23`, `CommunityToolkit.Mvvm` `8.4.2`, interaktive M3-Vorschau-Shell) und `AutoDubber.Core.Tests` (`22/22` Tests bestanden inkl. Live-HTTP-Matroska-Preview-Pipe & Debounced-Coordinator-Tests).
 
 ---
 
