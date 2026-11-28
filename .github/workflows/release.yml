@@ -97,9 +97,12 @@ jobs:
       - name: Generate SHA256 checksums
         shell: pwsh
         run: |
-          Get-ChildItem dist\* | Get-FileHash -Algorithm SHA256 |
-            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([System.IO.Path]::GetFileName($_.Path))" } |
-            Out-File -FilePath dist\SHA256SUMS.txt -Encoding utf8
+          $checksumLines = Get-ChildItem dist -File |
+            Where-Object { $_.Name -ne 'SHA256SUMS.txt' } |
+            Sort-Object Name |
+            Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $([System.IO.Path]::GetFileName($_.Path))" }
+          $checksumLines | Out-File -FilePath dist\SHA256SUMS.txt -Encoding utf8
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
