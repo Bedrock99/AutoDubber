@@ -125,7 +125,7 @@ public static partial class SceneReleaseNamer
             }
         }
 
-        // 3. For episodes inside a series root (e.g. .../Sample.Series/s01e01/01 Pilot.mkv)
+        // 3. For episodes inside a series root (e.g. .../Example.Series/s01e01/01 Pilot.mkv)
         string? parentDir = Path.GetDirectoryName(primaryPath);
         string? parentName = parentDir is not null ? Path.GetFileName(parentDir) : null;
         if (!string.IsNullOrWhiteSpace(parentName) && EpisodeMatcher.ExtractEpisodeKey(parentName) is not null)

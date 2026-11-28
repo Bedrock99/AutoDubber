@@ -13,10 +13,10 @@ public sealed class BatchWorkflowTests
     [Fact]
     public void ExtractEpisodeKey_ParsesStandardAltAndLeadingNumbers()
     {
-        Assert.Equal("S01E01", EpisodeMatcher.ExtractEpisodeKey("Sample.Series.S01E01.Pilot"));
-        Assert.Equal("S08E05", EpisodeMatcher.ExtractEpisodeKey("Formula.1.S08E05.2160p"));
+        Assert.Equal("S01E01", EpisodeMatcher.ExtractEpisodeKey("Sample.Show.S01E01.Pilot"));
+        Assert.Equal("S08E05", EpisodeMatcher.ExtractEpisodeKey("Racing.Docs.S08E05.2160p"));
         Assert.Equal("S02E14", EpisodeMatcher.ExtractEpisodeKey("Show.2x14.HDTV"));
-        Assert.Equal("E03", EpisodeMatcher.ExtractEpisodeKey("03 The Picture"));
+        Assert.Equal("E03", EpisodeMatcher.ExtractEpisodeKey("03 The Episode"));
     }
 
     [Fact]
@@ -25,12 +25,12 @@ public sealed class BatchWorkflowTests
         // Case 1: German-only WEB-DL h264 SD -> Mystery.Tales.S01E01.GERMAN.WEB-DL.x264-AutoDubber.mkv
         var xPrim = CreateMockSource(true, 1) with
         {
-            FilePath = @"D:\Serien\Mystery Tales\Mystery.Tales.S01E01.WEB-DL.mkv",
+            FilePath = @"D:\Series\Mystery Tales\Mystery.Tales.S01E01.WEB-DL.mkv",
             Tracks = [
                 new MediaTrack(0, 0, MediaTrackType.Video, "h264", null, null, "eng", null, 720, 540, "25/1", 25, null, null, null, null, null, new TrackDisposition(IsDefault: true))
             ]
         };
-        var xDub = CreateMockSource(false, 2) with { FilePath = @"D:\Serien\Mystery.Tales.S01E01.German.avi" };
+        var xDub = CreateMockSource(false, 2) with { FilePath = @"D:\Series\Mystery.Tales.S01E01.German.avi" };
         var xProj = new DubProject();
         xProj.SetPrimarySource(xPrim);
         xProj.AddAdditionalSource(xDub);
@@ -42,7 +42,7 @@ public sealed class BatchWorkflowTests
         // Case 2: 2160p HEVC Master + German + English -> GERMAN.DL.2160p.WEB-DL.x265-AutoDubber.mkv
         var dtsPrim = CreateMockSource(true, 3) with
         {
-            FilePath = @"D:\Drive\Racing.Docs.S08E01.New.Kids.2160p.ATVP.WEB-DL.HEVC-GRP.mkv",
+            FilePath = @"D:\Series\Racing.Docs.S08E01.Opening.Lap.2160p.WEB-DL.HEVC-GRP.mkv",
             Tracks = [
                 new MediaTrack(0, 0, MediaTrackType.Video, "hevc", null, null, "eng", null, 3840, 2160, "24000/1001", 23.976, null, null, null, null, null, new TrackDisposition(IsDefault: true)),
                 new MediaTrack(1, 0, MediaTrackType.Audio, "eac3", null, null, "eng", "English", null, null, null, null, 48000, 6, "5.1", null, null, new TrackDisposition(IsDefault: true))
@@ -65,11 +65,11 @@ public sealed class BatchWorkflowTests
                 new MediaTrack(0, 0, MediaTrackType.Video, "h264", null, null, "eng", null, 622, 472, "2997/100", 29.97, null, null, null, null, null, new TrackDisposition(IsDefault: true))
             ]
         };
-        string Sample.SeriesName = SceneReleaseNamer.BuildSceneFileName(
+        string sampleSeriesName = SceneReleaseNamer.BuildSceneFileName(
             uPrim.FilePath,
             [@"D:\files\Sample.Series\s01e01\Sample.Series.S01E01.German.avi"],
             uPrim);
-        Assert.Equal("Sample.Series.S01E01.GERMAN.DL.x264-AutoDubber.mkv", Sample.SeriesName);
+        Assert.Equal("Sample.Series.S01E01.GERMAN.DL.x264-AutoDubber.mkv", sampleSeriesName);
     }
 
     [Fact]
@@ -183,7 +183,7 @@ public sealed class BatchWorkflowTests
 
         try
         {
-            string masterMkv = Path.Combine(epDir, "02 The Secret.mkv");
+            string masterMkv = Path.Combine(epDir, "02 Episode.mkv");
             string germanAvi = Path.Combine(epDir, "Show.S01E02.German.dTV.XviD-GRP.avi");
 
             await RunFfmpegAsync(env.FfmpegPath!, [

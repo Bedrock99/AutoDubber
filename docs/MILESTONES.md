@@ -107,7 +107,7 @@ Letzte Aktualisierung: **2026-11-27**
   2. **Flüssig mitlaufende Live-Wellenform & Zoom**: `WaveformSourceCache` (100 Hz) + 30-Hz-UI-Scroll-Timer mit Hintergrund-Prefetching und wählbarer Fenstergröße (`10 s`, `30 s`, `1 min`, `2 min`); Offset-/Stretch-/Zoom-Änderungen werden direkt aus dem Cache verzögerungsfrei dargestellt.
   3. **2-stufige Mehrpunkt-FFT-Kreuzkorrelation (`AutoSyncAnalyzer` + `FastFft`) & Multi-Segment-Schnitte (`SyncCutPoint`)**:
      - Modus **Standard** (5 Anker) und **Extrem genau (500 Hz)** (`AutoSyncPrecision.Ultra`: paralleles Auslesen beider Spuren, 16-Anker-Tempo-Bestimmung + **dichtes 6-Sekunden-Raster** über die gesamte Episode im `±45 s`-Korridor, Bestätigung stabiler Versatz-Sprünge mit automatischer Lokalisierung in die ruhigste 200-ms-Pause und **segmentweise 500-Hz-Parabel-Sub-Sample-Verfeinerung** `< 2 ms`).
-     - Verifiziert an `Sample.Series S01E01`: erkennt automatisch `1.042708 (PAL 25 → 23,976 fps)`, **2 Segmente** (`Start: +8353,7 ms` und Schnitt bei `12:58` → `+9019,9 ms`, `Δ +666,2 ms`) in ~14 s und übernimmt die `CutPoints` direkt in Projekt, Pipeline & UI.
+     - Verifiziert an realer Serien-Episode (`S01E01`): erkennt automatisch `1.042708 (PAL 25 → 23,976 fps)`, **2 Segmente** (`Start: +8353,7 ms` und Schnitt bei `12:58` → `+9019,9 ms`, `Δ +666,2 ms`) in ~14 s und übernimmt die `CutPoints` direkt in Projekt, Pipeline & UI.
      - **Schnitt-Segment-Editor & Single-Pipeline-Concat**: `MainWindow` gliedert das Sync-Panel in drei Boxen (`DELAYS AUTOMATISCH ERZEUGEN`, `DELAYS`, `STRETCH`), bietet beim FFT die Zusatz-Option **„Ohne Stimmen“** (`pan=mono|c0=c0-c1` / Sprachband-Notch für M&E/SFX-Abgleich), zeigt alle Abschnitte mit vertikal ausgerichteten Delay-Boxen + `ms` (`1. Ab 00:00:00 – 00:12:58`, …), speichert alle `CutPoints` zuverlässig in `.autodubber.json` und rendert alles einheitlich als `asplit`/`atrim`/`adelay`/`concat`-Filtergraph (inkl. Schnittmarkern in `WaveformCompareView`).
      - UI-Button `Auto-Sync (FFT)` + Toggles `Extrem genau (500 Hz)` & `Ohne Stimmen` sowie **`Projekt speichern (Strg+S)`** und **`Projekt speichern unter…`** in der Toolbar.
      - **3-stufiges KI-/FFT-Sync-System in reinem C# (ohne Python, Single-EXE-fähig)**:
@@ -126,7 +126,7 @@ Letzte Aktualisierung: **2026-11-27**
 ---
 
 ## M7 — Batch-Workflow & Export-Queue (`done`)
-- **Ziel**: Komfort für ganze Serien-Ordner (wie `Racing Docs` oder `Sample.Series`) nach Abschluss des Einzel-Workflows.
+- **Ziel**: Komfort für ganze Serien-Ordner (mehrteilige Episoden-Unterordner oder getrennte Haupt-/Zusatzordner) nach Abschluss des Einzel-Workflows.
 - **Umgesetzt**:
   1. **Episode-Matching & Vorlagen-Transfer (`EpisodeMatcher`, `BatchModels`)**:
      - `ScanSeasonDirectoryAsync` erkennt sowohl Episoden-Unterordner (z. B. `s08e01/..`, `s01e01/..`, inkl. bestehender `*.autodubber.json`) als auch flache Serien-Ordner nach `SxxExx`, `SxEE` und führender Episodennummer, wählt über Auflösung/Format-Heuristik automatisch die beste Video-Hauptdatei und ordnet alle weiteren Dateien als Zusatzquellen zu.
@@ -145,7 +145,7 @@ Letzte Aktualisierung: **2026-11-27**
      - Release-Pipeline für **`v1.0.0`**: `AutoDubber.exe` inkl. Icon (`Assets/AutoDubber.ico` / `.png`), `.autodubber.json`-Kontextmenü/CLI-Startargument, [`create_installer.bat`](../create_installer.bat), [`installer/AutoDubber.iss`](../installer/AutoDubber.iss) (Inno Setup 6/7 mit automatischer Versionsübernahme aus `AutoDubber.exe`) und [`.github/workflows/release.yml`](../.github/workflows/release.yml) (Setup-`.exe`, Portable-`.zip` & `SHA256SUMS.txt` bei jedem `v*`-Tag).
   5. **Tests & Praxistest**:
      - `BatchWorkflowTests`, `ProjectSerializerTests` & `FFprobeInspectorTests` erweitert (`SceneReleaseNamer`, `FindMissingMediaFiles`, `ToolLocator`);
-     - Real-Scan-Prüfung mit `EpisodeMatcher.ScanSeasonDirectoryAsync` gegen `files/Sample.Series` (`39` Episoden `S01E01`–`S03E12` inkl. `s01e01/project.autodubber.json`) und `files/Racing Docs` (`8` Episoden `S08E01`–`S08E08`, jeweils `2160p HEVC-GRP` als Hauptdatei + `1080p GERMAN` als Zusatzdatei).
+     - Real-Scan-Prüfung mit `EpisodeMatcher.ScanSeasonDirectoryAsync` gegen lokale mehrteilige Teststaffeln (`39`-teilige SD/Multi-Season-Staffel inkl. `.autodubber.json` sowie `8`-teilige `2160p HEVC` + `1080p GERMAN`-Staffel).
 - **Verifiziert**:
   - `dotnet build AutoDubber.slnx` mit `0` Warnungen und `0` Fehlern.
   - `dotnet test AutoDubber.slnx` mit `51/51` bestandenen Tests.
