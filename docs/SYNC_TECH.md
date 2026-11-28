@@ -56,7 +56,7 @@ Wenn du auf **„Auto-Sync starten“** klickst, laufen (je nach Auswahl) bis zu
   - **`ggml-base.bin` (~142 MB)**: 74 Mio. Parameter; schneller (besonders ohne GPU), dafür grober bei schwierigen Sprachen.
 - **Wie mehrsprachiger Abgleich (z. B. Spanisch ↔ Russisch ↔ Japanisch ↔ Deutsch) funktioniert**:
   1. FFmpeg dekodiert beide Tonspuren als **16-kHz-Mono-PCM** (nur temporär im RAM).
-  2. Hat eine Spur bereits ein Sprach-Tag (`eng`, `deu`, `spa`, `jpn`, `rus` …), rechnet [`LanguageCodeMapper`](file:///d:/GIT/Github/AutoDubber/src/AutoDubber.Core/Sync/LanguageCodeMapper.cs) es auf Whispers 2-Buchstaben-Code um (`spa` → `es`, `jpn` → `ja`, `rus` → `ru`). Bei `und`/leer nutzt Whisper `auto`.
+  2. Hat eine Spur bereits ein Sprach-Tag (`eng`, `deu`, `spa`, `jpn`, `rus` …), rechnet [`LanguageCodeMapper`](../src/AutoDubber.Core/Sync/LanguageCodeMapper.cs) es auf Whispers 2-Buchstaben-Code um (`spa` → `es`, `jpn` → `ja`, `rus` → `ru`). Bei `und`/leer nutzt Whisper `auto`. Im UI ist Stufe 1 per Dropdown auf **`Small` *(Standard)*, `Base` oder `Aus`** einstellbar.
   3. Durch **`.WithTranslate()`** gibt Whisper alle erkannten Sätze direkt mit Start-/End-Zeitstempel als englische Übersetzung aus.
   4. `MatchSegmentsAcrossTracks` bildet überlappende **2-Satz-Fenster**, berechnet Wort-Token-Ähnlichkeiten gegen **nicht überlappende** Fenster der Gegenspur (damit wiederkehrende Phrasen nicht doppelt matchen) und gruppiert Treffer in **Stückweise Such-Korridore** (`±2500 ms` Cluster).
   5. **Sprach-Tag-Rückfrage**: Erkennt Whisper über `auto` bei einer bisher mit `und` markierten Spur eine Sprache (z. B. `ru`), konvertiert `LanguageCodeMapper` sie zurück auf MKV-ISO-639-2 (`rus`) und fragt per Bestätigungsdialog, ob der Tag in die Endvideo-Spur übernommen werden soll.
@@ -103,7 +103,7 @@ $$\text{NCC}(k) = \frac{\sum r_i \cdot s_{i+k}}{\sqrt{E_r \cdot E_s(k)}}$$
 
 ## 3. Single Pipeline: Vorschau, Export & Original-Audio bei Lücken
 
-Sowohl die Live-Vorschau (`PreviewStreamSession` → HTTP-Matroska-Pipe → `libmpv`) als auch der finale Export (`MkvExporter`) werden aus exakt demselben [`MediaPipelineCompiler`](file:///d:/GIT/Github/AutoDubber/src/AutoDubber.Core/Pipeline/MediaPipelineCompiler.cs) kompiliert:
+Sowohl die Live-Vorschau (`PreviewStreamSession` → HTTP-Matroska-Pipe → `libmpv`) als auch der finale Export (`MkvExporter`) werden aus exakt demselben [`MediaPipelineCompiler`](../src/AutoDubber.Core/Pipeline/MediaPipelineCompiler.cs) kompiliert:
 
 1. **Verlustfreier Pfad (`-c:a copy`)**: Liegt kein Stretch vor, gibt es nur 1 Segment und fehlen keine Audio-Teile (keine Lücken aktiv), werden Audiospuren verlustfrei kopiert (`-ss` bei negativem Offset, `-itsoffset` ohne Gap-Fill bei positivem Offset).
 2. **Filtergraph-Pfad (Stretch, mehrere Segmente oder `Fehlenden Ton mit Original-Audio füllen`)**:

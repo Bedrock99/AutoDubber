@@ -137,9 +137,15 @@ Letzte Aktualisierung: **2026-11-27**
      - Führt bei aktiviertem Export den `MkvExporter` mit den gemeinsamen Codec-/Bitrate-Einstellungen aus, schreibt `.autodubber.json` auf Wunsch mit und sammelt pro Episode Status, Fortschritt (`0–100 %`) sowie Einzel- & Gesamt-Log mit sauberem `CancellationToken`-Abbruch.
   3. **Desktop-UI (`MainWindow`, `BatchQueueViewModel`, `MainWindowViewModel`)**:
      - Umschaltbarer Top-Tab **`Einzel-Editor`** / **`Batch & Queue`** (pausiert laufende Live-Vorschau beim Tab-Wechsel), Ordner-Picker für Serien-Ordner, 2-Ordner-Paarung & Zielordner, Vorlagen-Toggle, Auto-Sync- und Export-Schalter sowie Buttons **`Nur Auto-Sync`**, **`Queue starten (Sync + Export)`**, **`+ Zur Queue`** aus dem Einzel-Editor und **`In Editor laden`** (inkl. Live-Wellenform/Vorschau für Stichproben oder Nachbearbeitung).
-  4. **Tests & Praxistest**:
-     - `BatchWorkflowTests` (`ExtractEpisodeKey_ParsesStandardAltAndLeadingNumbers`, `PairTwoDirectoriesAndApplyTrackRules_MatchesEpisodesAndMapsMetadata`, `BatchQueueRunner_ScansEpisodeSubfoldersAndExportsTwoEpisodesSequentially`) in `AutoDubber.Core.Tests`.
+     - Ziehbarer, automatisch nach unten scrollender Batch-Log, `260 px` breite `Sync`-Spalte mit Umbruch, Gesamtlaufzeit pro Episode im Status (`Fertig (mm:ss)` ohne `100 %`-Race), Workflow-Sperren während laufendem Sync/Export/Batch sowie `Stufe 1 (Whisper)`-Dropdown mit **`Aus`**-Option.
+  4. **Szene-Release-Benennung, Datei-Prüfung & v1.0.0 Windows-Packaging**:
+     - [`SceneReleaseNamer`](../src/AutoDubber.Core/Batch/SceneReleaseNamer.cs) generiert konsistente Ziel-MKV-Namen (z. B. `Series.Name.S01E01.GERMAN.DL.2160p.WEB-DL.x265-AutoDubber.mkv`) in Einzel-Editor & Batch; `MediaPipelineCompiler` ergänzt `-fflags +genpts` für Legacy-`.avi`-Dateien sowie `-nostdin` auf allen FFmpeg-Prozessen.
+     - `ProjectSerializer.FindMissingMediaFiles` / `RemoveMissingAdditionalSources` prüft beim Laden von `.autodubber.json`-Projekten in Editor & Batch auf fehlende Mediendateien.
+     - `ToolLocator` sucht neben `AutoDubber.exe`, in `%LOCALAPPDATA%\AutoDubber\tools` und im `PATH`; `FfmpegDownloadManager` bietet unter Windows bei fehlendem FFmpeg einen automatischen Download an.
+     - Release-Pipeline für **`v1.0.0`**: `AutoDubber.exe` inkl. Icon (`Assets/AutoDubber.ico` / `.png`), `.autodubber.json`-Kontextmenü/CLI-Startargument, [`create_installer.bat`](../create_installer.bat), [`installer/AutoDubber.iss`](../installer/AutoDubber.iss) (Inno Setup 6/7 mit automatischer Versionsübernahme aus `AutoDubber.exe`) und [`.github/workflows/release.yml`](../.github/workflows/release.yml) (Setup-`.exe`, Portable-`.zip` & `SHA256SUMS.txt` bei jedem `v*`-Tag).
+  5. **Tests & Praxistest**:
+     - `BatchWorkflowTests`, `ProjectSerializerTests` & `FFprobeInspectorTests` erweitert (`SceneReleaseNamer`, `FindMissingMediaFiles`, `ToolLocator`);
      - Real-Scan-Prüfung mit `EpisodeMatcher.ScanSeasonDirectoryAsync` gegen `files/Sample.Series` (`39` Episoden `S01E01`–`S03E12` inkl. `s01e01/project.autodubber.json`) und `files/Racing Docs` (`8` Episoden `S08E01`–`S08E08`, jeweils `2160p HEVC-GRP` als Hauptdatei + `1080p GERMAN` als Zusatzdatei).
 - **Verifiziert**:
   - `dotnet build AutoDubber.slnx` mit `0` Warnungen und `0` Fehlern.
-  - `dotnet test AutoDubber.slnx` mit `50/50` bestandenen Tests.
+  - `dotnet test AutoDubber.slnx` mit `51/51` bestandenen Tests.

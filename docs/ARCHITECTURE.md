@@ -6,7 +6,7 @@
 | :--- | :--- | :--- |
 | **Plattform** | **.NET 10** (`net10.0`) | Cross-Platform-Runtime für Windows, Linux und macOS. |
 | **Desktop-UI** | **Avalonia UI** (MVVM mit `CommunityToolkit.Mvvm`) | Echtes Cross-Platform-UI (inkl. Linux), natives Drag & Drop, Einbettung nativer Player-Oberflächen. |
-| **Analyse & Muxing** | **`ffprobe` & `ffmpeg`** (via `PATH`) | Stream-Analyse als JSON, Audio-Filtergraph, Stream-Copy für Video, MKV-Muxing. |
+| **Analyse & Muxing** | **`ffprobe` & `ffmpeg`** (App-Ordner / `%LOCALAPPDATA%\AutoDubber\tools` / `PATH`) | Stream-Analyse als JSON, Audio-Filtergraph, Stream-Copy für Video, MKV-Muxing (inkl. optionalem In-App-Download unter Windows). |
 | **Live-Vorschau** | **`libmpv`** | FFmpeg-basierter Player; liest Matroska-Streams direkt aus einer Pipe (`stdout`), unterstützt Multi-Audio-Wechsel sowie SRT/ASS/PGS/VobSub-Untertitel. |
 | **Zielcontainer** | **MKV (Matroska)** | Unterstützt praktisch alle Video-, Audio- (AAC, AC3, E-AC3, DTS, TrueHD, FLAC) und Untertitelformate (SRT, ASS, PGS, VobSub) ohne Container-Einschränkungen. |
 
@@ -93,7 +93,7 @@ Enthält eine Quelle Werbeblock- oder Szenen-Schnitte mit veränderlichem Versat
 AutoDubber.slnx
 ├── .gitignore                        # Schließt Build-Artefakte und lokale Mediendateien (files/) aus
 ├── README.md                         # Einstiegspunkt & Schnellstart im Repository-Root
-├── start.bat                         # Windows-Starter für AutoDubber.Desktop
+├── start.bat                         # Windows-Starter für AutoDubber
 ├── create_installer.bat              # Lokaler Single-EXE-, Portable-ZIP- & Inno-Setup-Build
 ├── installer/AutoDubber.iss          # Inno Setup 6/7 Skript (Version automatisch aus AutoDubber.exe)
 ├── .github/workflows/release.yml     # Automatischer Tag-Release-Workflow (Setup + Portable-ZIP)

@@ -14,8 +14,12 @@ TestResults/
 *.trx
 *.coverage
 
-# Local test media & generated exports (never commit large video files)
+# Local test media, project files, AI models & generated exports (never commit private media or paths)
 files/
+*.autodubber.json
+*.onnx
+*.bin
+*.log
 *.mkv
 *.mp4
 *.avi
