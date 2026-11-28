@@ -9,6 +9,7 @@ using AutoDubber.Core.Models;
 using AutoDubber.Core.Pipeline;
 using AutoDubber.Core.Serialization;
 using AutoDubber.Core.Sync;
+using AutoDubber.Core.Tools;
 using AutoDubber.Desktop.Player;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -1597,6 +1598,75 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
 
         StatusText = "Erkannte Sprach-Tags in Endvideo-Spuren übernommen.";
+    }
+
+    public async Task InitializeOnStartupAsync(string? startupFilePath)
+    {
+        try
+        {
+            ToolEnvironmentInfo env = await ToolLocator.ProbeEnvironmentAsync();
+            if (!env.IsReady)
+            {
+                if (OperatingSystem.IsWindows() && ConfirmActionAsync is not null)
+                {
+                    bool download = await ConfirmActionAsync(
+                        "FFmpeg / FFprobe nicht gefunden",
+                        $"AutoDubber benötigt ffmpeg und ffprobe für Vorschau, Auto-Sync und MKV-Export.\n\n" +
+                        $"Soll das offizielle Windows-Paket (~90 MB, gyan.dev Release Essentials) jetzt automatisch nach\n" +
+                        $"{ToolLocator.GetManagedToolsDirectory()}\nheruntergeladen werden?");
+
+                    if (download)
+                    {
+                        var prog = new Progress<string>(msg => _dispatchToUi(() => StatusText = msg));
+                        try
+                        {
+                            await FfmpegDownloadManager.DownloadAndInstallWindowsAsync(prog);
+                            ToolEnvironmentInfo updated = await ToolLocator.ProbeEnvironmentAsync();
+                            StatusText = updated.IsReady
+                                ? $"FFmpeg eingerichtet ({updated.FfmpegVersion ?? "bereit"})."
+                                : "FFmpeg-Download abgeschlossen, bitte PATH prüfen.";
+                        }
+                        catch (Exception ex)
+                        {
+                            StatusText = $"FFmpeg-Download fehlgeschlagen: {ex.Message}";
+                            if (ShowAlertAsync is not null)
+                            {
+                                await ShowAlertAsync(
+                                    "FFmpeg-Download fehlgeschlagen",
+                                    $"Das Paket konnte nicht geladen werden:\n{ex.Message}\n\nAlternativ kannst du ffmpeg.exe und ffprobe.exe einfach in den Ordner neben AutoDubber.exe oder in deinen PATH legen.");
+                            }
+                        }
+                    }
+                    else
+                    {
+                        StatusText = "Hinweis: ffmpeg/ffprobe fehlt (PATH oder neben AutoDubber.exe ablegen).";
+                    }
+                }
+                else if (!OperatingSystem.IsWindows() && ShowAlertAsync is not null)
+                {
+                    await ShowAlertAsync(
+                        "FFmpeg / FFprobe nicht gefunden",
+                        "Bitte installiere ffmpeg (inkl. ffprobe) über deinen Paketmanager (z. B. sudo apt install ffmpeg oder brew install ffmpeg) oder lege die Binaries neben die Anwendung.");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Umgebungsprüfung fehlgeschlagen: {ex.Message}";
+        }
+
+        if (!string.IsNullOrWhiteSpace(startupFilePath) && File.Exists(startupFilePath))
+        {
+            if (startupFilePath.EndsWith(".autodubber.json", StringComparison.OrdinalIgnoreCase) ||
+                startupFilePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            {
+                await LoadProjectAsync(startupFilePath);
+            }
+            else
+            {
+                await LoadPrimaryFileAsync(startupFilePath);
+            }
+        }
     }
 
     public async ValueTask DisposeAsync()

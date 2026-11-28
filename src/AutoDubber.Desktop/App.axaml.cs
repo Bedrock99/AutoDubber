@@ -15,7 +15,9 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            desktop.MainWindow = new MainWindow();
+            string? startupFile = desktop.Args?
+                .FirstOrDefault(arg => !string.IsNullOrWhiteSpace(arg) && File.Exists(arg));
+            desktop.MainWindow = new MainWindow(startupFile);
         }
 
         base.OnFrameworkInitializationCompleted();

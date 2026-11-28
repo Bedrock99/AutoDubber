@@ -178,6 +178,29 @@ public sealed class FFprobeInspectorTests
         Assert.NotNull(inspected.Duration);
     }
 
+    [Fact]
+    public void ToolLocator_FindsExecutableNextToAppBaseDirectory_AndResolvesManagedDir()
+    {
+        string managedDir = ToolLocator.GetManagedToolsDirectory();
+        Assert.False(string.IsNullOrWhiteSpace(managedDir));
+        Assert.Contains("AutoDubber", managedDir);
+
+        string dummyName = $"autodubber_probe_test_{Guid.NewGuid():N}";
+        string ext = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+        string tempBin = Path.Combine(AppContext.BaseDirectory, dummyName + ext);
+        try
+        {
+            File.WriteAllText(tempBin, "stub");
+            string? resolved = ToolLocator.FindExecutable(dummyName);
+            Assert.NotNull(resolved);
+            Assert.Equal(Path.GetFullPath(tempBin), Path.GetFullPath(resolved!));
+        }
+        finally
+        {
+            if (File.Exists(tempBin)) File.Delete(tempBin);
+        }
+    }
+
     private static string? FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

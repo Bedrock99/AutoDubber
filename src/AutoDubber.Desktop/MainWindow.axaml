@@ -4,6 +4,7 @@
         xmlns:views="clr-namespace:AutoDubber.Desktop.Views"
         x:Class="AutoDubber.Desktop.MainWindow"
         x:DataType="vm:MainWindowViewModel"
+        Icon="avares://AutoDubber/Assets/AutoDubber.png"
         Title="{Binding WindowTitle}"
         Width="1480"
         Height="900"

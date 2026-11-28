@@ -15,9 +15,15 @@ namespace AutoDubber.Desktop;
 public partial class MainWindow : Window
 {
     private readonly MainWindowViewModel _viewModel = new();
+    private readonly string? _startupFilePath;
 
-    public MainWindow()
+    public MainWindow() : this(null)
     {
+    }
+
+    public MainWindow(string? startupFilePath)
+    {
+        _startupFilePath = startupFilePath;
         InitializeComponent();
         DataContext = _viewModel;
         _viewModel.ConfirmActionAsync = ShowConfirmDialogAsync;
@@ -38,6 +44,13 @@ public partial class MainWindow : Window
         AddHandler(KeyDownEvent, OnWindowKeyDown, RoutingStrategies.Tunnel);
 
         _viewModel.Batch.PropertyChanged += OnBatchViewModelPropertyChanged;
+        Opened += OnWindowOpened;
+    }
+
+    private async void OnWindowOpened(object? sender, EventArgs e)
+    {
+        Opened -= OnWindowOpened;
+        await _viewModel.InitializeOnStartupAsync(_startupFilePath);
     }
 
     private void OnBatchViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)

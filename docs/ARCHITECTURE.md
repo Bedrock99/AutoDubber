@@ -94,11 +94,14 @@ AutoDubber.slnx
 ├── .gitignore                        # Schließt Build-Artefakte und lokale Mediendateien (files/) aus
 ├── README.md                         # Einstiegspunkt & Schnellstart im Repository-Root
 ├── start.bat                         # Windows-Starter für AutoDubber.Desktop
+├── create_installer.bat              # Lokaler Single-EXE-, Portable-ZIP- & Inno-Setup-Build
+├── installer/AutoDubber.iss          # Inno Setup 6/7 Skript (Version automatisch aus AutoDubber.exe)
+├── .github/workflows/release.yml     # Automatischer Tag-Release-Workflow (Setup + Portable-ZIP)
 ├── docs/                             # Aktuelle Menschen- & KI-Dokumentation
 ├── src/
 │   ├── AutoDubber.Core/              # Plattformunabhängige Medien- & Pipeline-Logik
 │   │   ├── Models/MediaModels.cs     # DubProject, MediaSource, MediaTrack, OutputTrackConfig, SyncSettings
-│   │   ├── Tools/ToolLocator.cs      # Auflösung & Fähigkeitsprüfung von ffmpeg/ffprobe aus PATH
+│   │   ├── Tools/                    # ToolLocator (App-Ordner / Managed / PATH) & FfmpegDownloadManager
 │   │   ├── Sync/                      # SyncMath, FfmpegPcmReader, AudioWaveformExtractor, FastFft, AutoSyncAnalyzer, AiModelManager, LanguageCodeMapper, MdxVocalSeparator, WhisperJumpAnalyzer
 │   │   ├── Inspection/FFprobeInspector.cs # Stream-, FPS-, Kapitel-, Disposition- & Tag-Analyse
 │   │   ├── Serialization/ProjectSerializer.cs # Projekt-Speichern/Laden (.autodubber.json)
@@ -106,7 +109,8 @@ AutoDubber.slnx
 │   │   ├── Subtitles/SubtitleTimeTransformer.cs # SRT & ASS/SSA Timecode-Transformation
 │   │   ├── Pipeline/MediaPipelineCompiler.cs    # Single Source of Truth (PipelineSpec für Preview & Export + Preview-only A/B Compare)
 │   │   └── Execution/                           # MkvExporter, SubtitlePreparationService, PreviewStreamSession, PreviewCoordinator
-│   └── AutoDubber.Desktop/           # Avalonia UI 11.3.23 (.NET 10, Win/macOS/Linux)
+│   └── AutoDubber.Desktop/           # Avalonia UI 11.3.23 (.NET 10, Win/macOS/Linux, Output: AutoDubber.exe)
+│       ├── Assets/                   # AutoDubber.ico & AutoDubber.png
 │       ├── Player/                   # LibMpvLibrary (Cross-Platform Loader), LibMpvPlayer
 │       ├── ViewModels/               # MainWindowViewModel, AdditionalSourceViewModel, OutputTrackViewModel, BatchQueueViewModel
 │       ├── Views/                    # MpvVideoView (NativeControlHost), WaveformCompareView

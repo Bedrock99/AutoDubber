@@ -2,6 +2,12 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>AutoDubber</AssemblyName>
+    <Version>1.0.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>AutoDubber</Product>
+    <Description>Cross-platform MKV multi-language audio and subtitle sync tool</Description>
+    <ApplicationIcon>Assets\AutoDubber.ico</ApplicationIcon>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
@@ -12,6 +18,11 @@
     <MpvWindowsX64Enabled Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Windows)))' != 'true'">false</MpvWindowsX64Enabled>
     <MpvWindowsArm64Enabled Condition="'$([System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform($([System.Runtime.InteropServices.OSPlatform]::Windows)))' != 'true'">false</MpvWindowsArm64Enabled>
   </PropertyGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\AutoDubber.png" />
+    <Content Include="Assets\AutoDubber.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 
   <ItemGroup>
     <MpvWindowsX64IncludeFiles Include="libmpv-2.dll" />

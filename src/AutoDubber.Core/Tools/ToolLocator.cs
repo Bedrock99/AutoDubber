@@ -25,7 +25,22 @@ public static partial class ToolLocator
     private static readonly Regex VersionRegex = MyVersionRegex();
 
     /// <summary>
-    /// Searches for an executable by name in the current PATH (or validates an explicit override path).
+    /// Returns the managed user-local folder where AutoDubber stores optional downloaded ffmpeg/ffprobe binaries.
+    /// </summary>
+    public static string GetManagedToolsDirectory()
+    {
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(localAppData))
+        {
+            localAppData = Path.GetTempPath();
+        }
+
+        return Path.Combine(localAppData, "AutoDubber", "tools");
+    }
+
+    /// <summary>
+    /// Searches for an executable next to the running application, in the managed tools folder,
+    /// and in the current PATH (or validates an explicit override path).
     /// </summary>
     public static string? FindExecutable(string toolName, string? explicitPath = null)
     {
@@ -39,14 +54,32 @@ public static partial class ToolLocator
             return null;
         }
 
-        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
-        if (string.IsNullOrWhiteSpace(pathEnv))
+        string[] candidates = BuildPlatformCandidates(toolName);
+        var searchDirs = new List<string>();
+
+        // 1. Next to AutoDubber.exe (portable or manually placed)
+        string baseDir = AppContext.BaseDirectory;
+        if (!string.IsNullOrWhiteSpace(baseDir))
         {
-            return null;
+            searchDirs.Add(baseDir);
+            searchDirs.Add(Path.Combine(baseDir, "ffmpeg"));
+            searchDirs.Add(Path.Combine(baseDir, "ffmpeg", "bin"));
+            searchDirs.Add(Path.Combine(baseDir, "tools"));
         }
 
-        string[] candidates = BuildPlatformCandidates(toolName);
-        foreach (string directory in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        // 2. Managed AutoDubber tools folder (%LOCALAPPDATA%\AutoDubber\tools)
+        string managedDir = GetManagedToolsDirectory();
+        searchDirs.Add(managedDir);
+        searchDirs.Add(Path.Combine(managedDir, "bin"));
+
+        // 3. System PATH
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(pathEnv))
+        {
+            searchDirs.AddRange(pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        }
+
+        foreach (string directory in searchDirs)
         {
             string cleanDir = directory.Trim('"');
             if (string.IsNullOrWhiteSpace(cleanDir) || !Directory.Exists(cleanDir))
