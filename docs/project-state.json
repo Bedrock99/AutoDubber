@@ -44,8 +44,8 @@
     },
     "lastVerifiedTests": {
       "command": "dotnet test --verbosity normal",
-      "total": 49,
-      "passed": 49,
+      "total": 50,
+      "passed": 50,
       "failed": 0
     }
   },
@@ -178,7 +178,7 @@
       ],
       "acceptanceCriteria": [
         "Mehrere Episoden eines Serienordners lassen sich automatisch paaren, optional per Vorlage vorkonfigurieren und sequentiell mit Auto-Sync & MKV-Export abarbeiten.",
-        "dotnet build AutoDubber.slnx (0 Warnungen/0 Fehler) und dotnet test AutoDubber.slnx (49/49 bestanden)."
+        "dotnet build AutoDubber.slnx (0 Warnungen/0 Fehler) und dotnet test AutoDubber.slnx (50/50 bestanden)."
       ]
     }
   ]

@@ -114,4 +114,49 @@ public static class ProjectSerializer
         string json = await File.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
         return Deserialize(json);
     }
+
+    /// <summary>
+    /// Returns all media file paths referenced by <paramref name="project"/> that do not exist on disk.
+    /// </summary>
+    public static IReadOnlyList<string> FindMissingMediaFiles(DubProject project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+
+        var missing = new List<string>();
+        if (project.PrimarySource is not null &&
+            (string.IsNullOrWhiteSpace(project.PrimarySource.FilePath) || !File.Exists(project.PrimarySource.FilePath)))
+        {
+            missing.Add(project.PrimarySource.FilePath);
+        }
+
+        foreach (AdditionalMediaSource add in project.AdditionalSources)
+        {
+            if (string.IsNullOrWhiteSpace(add.Source.FilePath) || !File.Exists(add.Source.FilePath))
+            {
+                missing.Add(add.Source.FilePath);
+            }
+        }
+
+        return missing;
+    }
+
+    /// <summary>
+    /// Removes any additional sources (and their output tracks) whose underlying media files no longer exist on disk.
+    /// </summary>
+    public static int RemoveMissingAdditionalSources(DubProject project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+
+        List<Guid> missingIds = project.AdditionalSources
+            .Where(a => string.IsNullOrWhiteSpace(a.Source.FilePath) || !File.Exists(a.Source.FilePath))
+            .Select(a => a.Source.Id)
+            .ToList();
+
+        foreach (Guid id in missingIds)
+        {
+            project.RemoveAdditionalSource(id);
+        }
+
+        return missingIds.Count;
+    }
 }

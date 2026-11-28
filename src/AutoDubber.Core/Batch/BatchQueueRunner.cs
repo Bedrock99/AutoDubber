@@ -189,6 +189,14 @@ public sealed class BatchQueueRunner
             (DubProject loaded, AudioExportOptions loadedAudio, bool loadedChapters, _) =
                 await ProjectSerializer.LoadFromFileAsync(item.ExistingProjectPath, ct).ConfigureAwait(false);
 
+            IReadOnlyList<string> missingFiles = ProjectSerializer.FindMissingMediaFiles(loaded);
+            if (missingFiles.Count > 0)
+            {
+                throw new FileNotFoundException(
+                    $"Fehlende Mediendatei(en) im Projekt '{Path.GetFileName(item.ExistingProjectPath)}': {string.Join(", ", missingFiles)}",
+                    missingFiles[0]);
+            }
+
             if (template.TrackRules.Count > 0)
             {
                 EpisodeMatcher.ApplyTrackRules(loaded, template.TrackRules);
@@ -198,6 +206,11 @@ public sealed class BatchQueueRunner
 
             onLogLine?.Invoke($"[{item.DisplayName}] Projekt geladen: {Path.GetFileName(item.ExistingProjectPath)}");
             return (loaded, loadedAudio, loadedChapters);
+        }
+
+        if (!File.Exists(item.PrimaryFilePath))
+        {
+            throw new FileNotFoundException($"Hauptdatei nicht gefunden: {item.PrimaryFilePath}", item.PrimaryFilePath);
         }
 
         report(5, "Analysiere Medienspuren (ffprobe)…");

@@ -176,6 +176,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         OnPropertyChanged(nameof(IsAiVocalFilterSelected));
 
     public Func<string, string, Task<bool>>? ConfirmActionAsync { get; set; }
+    public Func<string, string, Task>? ShowAlertAsync { get; set; }
 
     [ObservableProperty]
     private string _autoSyncResultText = string.Empty;
@@ -871,10 +872,19 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             if (item.PreparedProject is not null)
             {
                 project = item.PreparedProject;
+                if (!await ValidateOrPruneLoadedProjectFilesAsync(project, item.DisplayName))
+                {
+                    return;
+                }
             }
             else if (!string.IsNullOrWhiteSpace(item.ExistingProjectPath) && File.Exists(item.ExistingProjectPath) && Batch.PreferExistingEpisodeProjects)
             {
                 (project, audioOpts, copyChapters, _) = await ProjectSerializer.LoadFromFileAsync(item.ExistingProjectPath);
+                if (!await ValidateOrPruneLoadedProjectFilesAsync(project, Path.GetFileName(item.ExistingProjectPath)))
+                {
+                    return;
+                }
+
                 BatchProjectTemplate template = BuildBatchTemplate();
                 if (template.TrackRules.Count > 0)
                 {
@@ -885,6 +895,17 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             }
             else
             {
+                if (!File.Exists(item.PrimaryFilePath))
+                {
+                    string msg = $"Die Hauptdatei existiert nicht mehr:\n\n• {item.PrimaryFilePath}";
+                    if (ShowAlertAsync is not null)
+                    {
+                        await ShowAlertAsync("Hauptdatei nicht gefunden", msg);
+                    }
+                    StatusText = $"Datei fehlt: {Path.GetFileName(item.PrimaryFilePath)}";
+                    return;
+                }
+
                 StatusText = $"Lade {item.DisplayName} in den Einzel-Editor…";
                 var inspector = new FFprobeInspector();
                 MediaSource primary = await inspector.InspectAsync(item.PrimaryFilePath, isPrimary: true);
@@ -935,12 +956,61 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             (DubProject loaded, AudioExportOptions audioOpts, bool copyChapters, string? lastOut) =
                 await ProjectSerializer.LoadFromFileAsync(filePath);
 
+            if (!await ValidateOrPruneLoadedProjectFilesAsync(loaded, Path.GetFileName(filePath)))
+            {
+                return;
+            }
+
             await ApplyLoadedProjectToEditorAsync(loaded, audioOpts, copyChapters, lastOut, Path.GetFullPath(filePath), Path.GetFileName(filePath));
         }
         catch (Exception ex)
         {
             StatusText = $"Fehler beim Projektladen: {ex.Message}";
         }
+    }
+
+    private async Task<bool> ValidateOrPruneLoadedProjectFilesAsync(DubProject loaded, string projectDisplayName)
+    {
+        IReadOnlyList<string> missing = ProjectSerializer.FindMissingMediaFiles(loaded);
+        if (missing.Count == 0)
+        {
+            return true;
+        }
+
+        string fileList = string.Join("\n", missing.Select(p => $"• {p}"));
+        bool primaryMissing = loaded.PrimarySource is null || !File.Exists(loaded.PrimarySource.FilePath);
+
+        if (primaryMissing)
+        {
+            if (ShowAlertAsync is not null)
+            {
+                await ShowAlertAsync(
+                    "Fehlende Mediendatei(en)",
+                    $"Das Projekt \"{projectDisplayName}\" konnte nicht geladen werden, weil folgende Datei(en) nicht existieren:\n\n{fileList}");
+            }
+
+            StatusText = $"Projekt nicht geladen: {missing.Count} Datei(en) fehlen.";
+            return false;
+        }
+
+        if (ConfirmActionAsync is not null)
+        {
+            bool proceed = await ConfirmActionAsync(
+                "Fehlende Zusatzdatei(en)",
+                $"Im Projekt \"{projectDisplayName}\" wurden folgende Zusatzdatei(en) nicht gefunden:\n\n{fileList}\n\nSoll das Projekt trotzdem geöffnet werden (fehlende Zusatzdateien werden übersprungen)?");
+
+            if (!proceed)
+            {
+                StatusText = "Projektladen abgebrochen (fehlende Zusatzdatei).";
+                return false;
+            }
+
+            ProjectSerializer.RemoveMissingAdditionalSources(loaded);
+            return true;
+        }
+
+        StatusText = $"Projekt nicht geladen: {missing.Count} Datei(en) fehlen.";
+        return false;
     }
 
     private async Task ApplyLoadedProjectToEditorAsync(

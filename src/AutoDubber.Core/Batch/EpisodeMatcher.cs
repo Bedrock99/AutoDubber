@@ -363,19 +363,25 @@ public static partial class EpisodeMatcher
             try
             {
                 (savedProj, _, _, _) = await ProjectSerializer.LoadFromFileAsync(existingProject, ct).ConfigureAwait(false);
-                if (savedProj.PrimarySource is not null && File.Exists(savedProj.PrimarySource.FilePath))
+                if (savedProj.PrimarySource is not null &&
+                    ProjectSerializer.FindMissingMediaFiles(savedProj).Count == 0)
                 {
                     primary = savedProj.PrimarySource.FilePath;
                     primarySource = savedProj.PrimarySource;
                     additional = savedProj.AdditionalSources
                         .Select(a => a.Source.FilePath)
-                        .Where(File.Exists)
                         .ToList();
+                }
+                else
+                {
+                    existingProject = null;
+                    savedProj = null;
                 }
             }
             catch
             {
-                // Ignore corrupt project file during directory scan and fall back to auto detection
+                // Ignore corrupt or broken project file during directory scan and fall back to auto detection
+                existingProject = null;
                 savedProj = null;
             }
         }

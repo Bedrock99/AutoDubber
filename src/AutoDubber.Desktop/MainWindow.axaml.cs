@@ -21,6 +21,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         DataContext = _viewModel;
         _viewModel.ConfirmActionAsync = ShowConfirmDialogAsync;
+        _viewModel.ShowAlertAsync = ShowAlertDialogAsync;
 
         VideoView.PlayerReady += player => _viewModel.AttachPlayer(player);
         VideoView.PlayerUnavailable += msg => _viewModel.ReportPlayerUnavailable(msg);
@@ -324,5 +325,39 @@ public partial class MainWindow : Window
 
         await dialog.ShowDialog(this);
         return await tcs.Task;
+    }
+
+    private async Task ShowAlertDialogAsync(string title, string message)
+    {
+        var okBtn = new Button { Content = "OK", Padding = new Thickness(16, 6), HorizontalAlignment = HorizontalAlignment.Right };
+
+        var dialog = new Window
+        {
+            Title = title,
+            Width = 520,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = new SolidColorBrush(Color.Parse("#1E1F24")),
+            Content = new StackPanel
+            {
+                Margin = new Thickness(16),
+                Spacing = 14,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = message,
+                        TextWrapping = TextWrapping.Wrap,
+                        FontSize = 13,
+                        Foreground = Brushes.White
+                    },
+                    okBtn
+                }
+            }
+        };
+
+        okBtn.Click += (_, _) => dialog.Close();
+        await dialog.ShowDialog(this);
     }
 }

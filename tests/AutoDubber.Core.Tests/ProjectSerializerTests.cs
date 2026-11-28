@@ -92,4 +92,44 @@ public sealed class ProjectSerializerTests
         Assert.Equal(3, project.OutputTracks.Count);
         Assert.Equal([0, 1, 2], project.OutputTracks.Select(t => t.Order).ToArray());
     }
+
+    [Fact]
+    public void FindMissingMediaFiles_And_RemoveMissingAdditionalSources_DetectsAndPrunesMissingPaths()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"autodubber_missing_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            string existingPrim = Path.Combine(tempDir, "main.mkv");
+            string existingAdd = Path.Combine(tempDir, "de_ok.mkv");
+            string missingAdd = Path.Combine(tempDir, "de_deleted.mkv");
+
+            File.WriteAllText(existingPrim, "x");
+            File.WriteAllText(existingAdd, "y");
+
+            MediaSource primSrc = FFprobeInspector.ParseJson(ProbeTemplate, existingPrim, isPrimary: true);
+            MediaSource okAddSrc = FFprobeInspector.ParseJson(ProbeTemplate, existingAdd, isPrimary: false);
+            MediaSource badAddSrc = FFprobeInspector.ParseJson(ProbeTemplate, missingAdd, isPrimary: false);
+
+            var project = new DubProject();
+            project.SetPrimarySource(primSrc);
+            project.AddAdditionalSource(okAddSrc);
+            project.AddAdditionalSource(badAddSrc);
+
+            IReadOnlyList<string> missing = ProjectSerializer.FindMissingMediaFiles(project);
+            Assert.Single(missing);
+            Assert.Equal(missingAdd, missing[0]);
+
+            int removed = ProjectSerializer.RemoveMissingAdditionalSources(project);
+            Assert.Equal(1, removed);
+            Assert.Empty(ProjectSerializer.FindMissingMediaFiles(project));
+            Assert.Single(project.AdditionalSources);
+            Assert.Equal(existingAdd, project.AdditionalSources[0].Source.FilePath);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }
