@@ -98,7 +98,7 @@ public sealed record PipelineSpec(
             throw new ArgumentException("Output target must not be empty.", nameof(outputTarget));
         }
 
-        var args = new List<string>();
+        var args = new List<string> { "-nostdin" };
         if (!isMatroskaPipe)
         {
             args.Add("-y");

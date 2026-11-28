@@ -138,6 +138,7 @@ public sealed class MkvExporter
             StartInfo = new ProcessStartInfo
             {
                 FileName = _ffmpegPath,
+                RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -154,6 +155,8 @@ public sealed class MkvExporter
         {
             throw new InvalidOperationException("Failed to start ffmpeg process.");
         }
+
+        try { process.StandardInput.Close(); } catch { }
 
         var stderrLines = new List<string>();
         using CancellationTokenRegistration cancelReg = cancellationToken.Register(() =>

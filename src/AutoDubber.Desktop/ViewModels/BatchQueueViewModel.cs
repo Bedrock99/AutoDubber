@@ -290,6 +290,8 @@ public sealed partial class BatchQueueViewModel : ObservableObject
     [RelayCommand]
     private void CancelBatch() => _batchCts?.Cancel();
 
+    public void CancelBatchFromHost() => _batchCts?.Cancel();
+
     [RelayCommand]
     private void SelectAll(bool selected)
     {

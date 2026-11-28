@@ -24,6 +24,7 @@ internal static class FfmpegPcmReader
             StartInfo = new ProcessStartInfo
             {
                 FileName = ffmpegPath,
+                RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -31,6 +32,7 @@ internal static class FfmpegPcmReader
             }
         };
 
+        process.StartInfo.ArgumentList.Add("-nostdin");
         process.StartInfo.ArgumentList.Add("-v");
         process.StartInfo.ArgumentList.Add("quiet");
         if (startSeconds > 0.0005)
@@ -65,6 +67,8 @@ internal static class FfmpegPcmReader
         {
             throw new InvalidOperationException("Failed to start ffmpeg for PCM extraction.");
         }
+
+        try { process.StandardInput.Close(); } catch { }
 
         using CancellationTokenRegistration cancelReg = cancellationToken.Register(() =>
         {
@@ -114,6 +118,7 @@ internal static class FfmpegPcmReader
             StartInfo = new ProcessStartInfo
             {
                 FileName = ffmpegPath,
+                RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -121,6 +126,7 @@ internal static class FfmpegPcmReader
             }
         };
 
+        process.StartInfo.ArgumentList.Add("-nostdin");
         process.StartInfo.ArgumentList.Add("-v");
         process.StartInfo.ArgumentList.Add("quiet");
         if (startSeconds > 0.0005)
@@ -150,6 +156,8 @@ internal static class FfmpegPcmReader
         {
             throw new InvalidOperationException("Failed to start ffmpeg for stereo float PCM extraction.");
         }
+
+        try { process.StandardInput.Close(); } catch { }
 
         using CancellationTokenRegistration cancelReg = cancellationToken.Register(() =>
         {

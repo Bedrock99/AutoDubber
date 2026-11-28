@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using AutoDubber.Core.Execution;
 using AutoDubber.Core.Inspection;
 using AutoDubber.Core.Models;
@@ -68,6 +69,7 @@ public sealed class BatchQueueRunner
                 progress?.Report(new BatchRunProgress(idx, selected.Count, item, overall, $"[{idx + 1}/{selected.Count}] {item.DisplayName}: {msg}"));
             }
 
+            var itemStopwatch = Stopwatch.StartNew();
             try
             {
                 onLogLine?.Invoke($"=== [{idx + 1}/{selected.Count}] Starte {item.DisplayName} ===");
@@ -105,8 +107,9 @@ public sealed class BatchQueueRunner
 
                 if (!exportMkv)
                 {
+                    itemStopwatch.Stop();
                     item.Status = BatchItemStatus.SyncReady;
-                    Report(100, item.SyncSummary ?? "Sync bereit");
+                    Report(100, item.SyncSummary ?? $"Sync bereit ({itemStopwatch.Elapsed:mm\\:ss})");
                     onItemUpdated?.Invoke(item);
                     succeeded++;
                     continue;
@@ -127,8 +130,15 @@ public sealed class BatchQueueRunner
                 item.Status = BatchItemStatus.Exporting;
                 Report(25, "Exportiere MKV…");
 
-                var exportProgress = new Progress<ExportProgress>(p =>
+                int exportDone = 0;
+                // Synchronous IProgress avoids out-of-order SynchronizationContext.Post callbacks overwriting "Fertig" with "Exportiere 100 %…"
+                IProgress<ExportProgress> exportProgress = new SynchronousProgress<ExportProgress>(p =>
                 {
+                    if (Volatile.Read(ref exportDone) == 1 || item.Status != BatchItemStatus.Exporting)
+                    {
+                        return;
+                    }
+
                     double pct = Math.Clamp((p.ProgressRatio ?? 0.0) * 100.0, 0.0, 100.0);
                     double scaledPct = 25.0 + (pct * 0.75);
                     Report(scaledPct, p.ProgressRatio.HasValue ? $"Exportiere {pct:0} %…" : p.StatusText);
@@ -143,9 +153,12 @@ public sealed class BatchQueueRunner
                     line => onLogLine?.Invoke($"[{item.DisplayName}] {line}"),
                     cancellationToken).ConfigureAwait(false);
 
+                Volatile.Write(ref exportDone, 1);
+                itemStopwatch.Stop();
                 item.Status = BatchItemStatus.Completed;
-                Report(100, $"Fertig ({result.Elapsed:mm\\:ss})");
-                onLogLine?.Invoke($"=== [{item.DisplayName}] Fertig -> {result.OutputPath} ===");
+                string doneLabel = $"Fertig ({itemStopwatch.Elapsed:mm\\:ss})";
+                Report(100, doneLabel);
+                onLogLine?.Invoke($"=== [{item.DisplayName}] {doneLabel} -> {result.OutputPath} ===");
                 succeeded++;
             }
             catch (OperationCanceledException)
@@ -283,5 +296,10 @@ public sealed class BatchQueueRunner
         string cutPart = sync.HasCuts ? $" · {sync.CutPoints!.Count} Schnitt(e)" : string.Empty;
         string stretchPart = sync.HasStretch ? $" · {sync.StretchFactor:0.####}x" : string.Empty;
         return $"{(sync.OffsetMs >= 0 ? "+" : string.Empty)}{sync.OffsetMs:0.#} ms{stretchPart}{cutPart}";
+    }
+
+    private sealed class SynchronousProgress<T>(Action<T> handler) : IProgress<T>
+    {
+        public void Report(T value) => handler(value);
     }
 }

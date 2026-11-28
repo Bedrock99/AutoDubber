@@ -1604,6 +1604,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         if (_disposed) return;
         _disposed = true;
         _waveformScrollTimer?.Stop();
+        Batch.CancelBatchFromHost();
         _exportCts?.Cancel();
         _waveformCts?.Cancel();
         _waveformCts?.Dispose();

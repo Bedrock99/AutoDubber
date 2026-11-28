@@ -58,6 +58,7 @@ public sealed class SubtitlePreparationService(string ffmpegPath)
                 StartInfo = new ProcessStartInfo
                 {
                     FileName = _ffmpegPath,
+                    RedirectStandardInput = true,
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                     UseShellExecute = false,
@@ -65,6 +66,7 @@ public sealed class SubtitlePreparationService(string ffmpegPath)
                 }
             };
 
+            process.StartInfo.ArgumentList.Add("-nostdin");
             process.StartInfo.ArgumentList.Add("-y");
             process.StartInfo.ArgumentList.Add("-i");
             process.StartInfo.ArgumentList.Add(task.SourceFilePath);

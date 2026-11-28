@@ -521,7 +521,7 @@
           <!-- Episode Queue List -->
           <Border Grid.Row="1" Padding="10" CornerRadius="6" Background="#18191E" BorderThickness="1" BorderBrush="#33FFFFFF">
             <Grid RowDefinitions="Auto,*" RowSpacing="6">
-              <Grid Grid.Row="0" ColumnDefinitions="36,86,0.85*,0.95*,1.05*,1.15*,110,34" ColumnSpacing="8" Margin="6,0">
+              <Grid Grid.Row="0" ColumnDefinitions="36,86,0.9*,260,1.0*,1.1*,110,34" ColumnSpacing="8" Margin="6,0">
                 <TextBlock Grid.Column="0" Text="Ein" FontSize="11" Opacity="0.65" HorizontalAlignment="Center" />
                 <TextBlock Grid.Column="1" Text="Episode" FontSize="11" Opacity="0.65" />
                 <TextBlock Grid.Column="2" Text="Hauptdatei / Zusatzdatei(en)" FontSize="11" Opacity="0.65" />
@@ -536,7 +536,7 @@
                   <ItemsControl.ItemTemplate>
                     <DataTemplate x:DataType="vm:BatchQueueItemViewModel">
                       <Border Padding="6,5" Margin="0,2" CornerRadius="4" Background="#12141A" BorderThickness="1" BorderBrush="#1AFFFFFF">
-                        <Grid ColumnDefinitions="36,86,0.85*,0.95*,1.05*,1.15*,110,34" ColumnSpacing="8">
+                        <Grid ColumnDefinitions="36,86,0.9*,260,1.0*,1.1*,110,34" ColumnSpacing="8">
                           <CheckBox Grid.Column="0"
                                     IsChecked="{Binding IsSelected}"
                                     IsEnabled="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).Batch.IsIdle}"

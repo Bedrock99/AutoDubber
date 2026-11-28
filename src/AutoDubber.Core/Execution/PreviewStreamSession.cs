@@ -119,6 +119,7 @@ public sealed class PreviewStreamSession : IAsyncDisposable
             StartInfo = new ProcessStartInfo
             {
                 FileName = _ffmpegPath,
+                RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -135,6 +136,8 @@ public sealed class PreviewStreamSession : IAsyncDisposable
         {
             throw new InvalidOperationException("Failed to start ffmpeg preview process.");
         }
+
+        try { _ffmpegProcess.StandardInput.Close(); } catch { }
 
         _ = DrainStderrAsync(_ffmpegProcess, _cts.Token);
         _pumpTask = ServeSingleStreamAsync(_listener, _ffmpegProcess, _cts.Token);
