@@ -102,7 +102,7 @@ AutoDubber.slnx
 │   │   ├── Sync/                      # SyncMath, FfmpegPcmReader, AudioWaveformExtractor, FastFft, AutoSyncAnalyzer, AiModelManager, LanguageCodeMapper, MdxVocalSeparator, WhisperJumpAnalyzer
 │   │   ├── Inspection/FFprobeInspector.cs # Stream-, FPS-, Kapitel-, Disposition- & Tag-Analyse
 │   │   ├── Serialization/ProjectSerializer.cs # Projekt-Speichern/Laden (.autodubber.json)
-│   │   ├── Batch/                     # EpisodeMatcher (Serien-/Zwei-Ordner-Matching & Vorlagen-Regeln), BatchQueueRunner, BatchModels
+│   │   ├── Batch/                     # EpisodeMatcher (Serien-/Zwei-Ordner-Matching & Vorlagen-Regeln), SceneReleaseNamer (Szene-MKV-Benennung), BatchQueueRunner, BatchModels
 │   │   ├── Subtitles/SubtitleTimeTransformer.cs # SRT & ASS/SSA Timecode-Transformation
 │   │   ├── Pipeline/MediaPipelineCompiler.cs    # Single Source of Truth (PipelineSpec für Preview & Export + Preview-only A/B Compare)
 │   │   └── Execution/                           # MkvExporter, SubtitlePreparationService, PreviewStreamSession, PreviewCoordinator

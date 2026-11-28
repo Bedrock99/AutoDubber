@@ -12,6 +12,8 @@ namespace AutoDubber.Desktop.ViewModels;
 
 public sealed partial class BatchQueueItemViewModel : ObservableObject
 {
+    private bool _suppressCustomFlag;
+
     public BatchQueueItemViewModel(BatchQueueItem model)
     {
         Model = model ?? throw new ArgumentNullException(nameof(model));
@@ -45,15 +47,45 @@ public sealed partial class BatchQueueItemViewModel : ObservableObject
     private string _syncSummary;
 
     partial void OnIsSelectedChanged(bool value) => Model.IsSelected = value;
-    partial void OnOutputMkvPathChanged(string value) => Model.OutputMkvPath = value;
+
+    partial void OnOutputMkvPathChanged(string value)
+    {
+        Model.OutputMkvPath = value;
+        if (!_suppressCustomFlag)
+        {
+            Model.IsCustomOutputPath = true;
+        }
+    }
+
+    public void SetAutoOutputMkvPath(string path)
+    {
+        _suppressCustomFlag = true;
+        try
+        {
+            Model.IsCustomOutputPath = false;
+            OutputMkvPath = path;
+        }
+        finally
+        {
+            _suppressCustomFlag = false;
+        }
+    }
 
     public void RefreshFromModel()
     {
-        IsSelected = Model.IsSelected;
-        OutputMkvPath = Model.OutputMkvPath;
-        StatusDetail = Model.StatusDetail;
-        ProgressPercent = Model.ProgressPercent;
-        SyncSummary = Model.SyncSummary ?? (Model.ExistingProjectPath is not null ? "Aus .autodubber.json" : "–");
+        _suppressCustomFlag = true;
+        try
+        {
+            IsSelected = Model.IsSelected;
+            OutputMkvPath = Model.OutputMkvPath;
+            StatusDetail = Model.StatusDetail;
+            ProgressPercent = Model.ProgressPercent;
+            SyncSummary = Model.SyncSummary ?? (Model.ExistingProjectPath is not null ? "Aus .autodubber.json" : "–");
+        }
+        finally
+        {
+            _suppressCustomFlag = false;
+        }
     }
 }
 
@@ -103,10 +135,14 @@ public sealed partial class BatchQueueViewModel : ObservableObject
     private bool _runAutoSyncPerEpisode = true;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsIdle))]
     private bool _isRunning;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsIdle))]
     private bool _isScanning;
+
+    public bool IsIdle => !IsRunning && !IsScanning;
 
     [ObservableProperty]
     private double _overallProgressPercent;
@@ -119,10 +155,19 @@ public sealed partial class BatchQueueViewModel : ObservableObject
 
     partial void OnOutputDirectoryChanged(string value)
     {
+        if (IsRunning || IsScanning) return;
         string? dirOverride = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
         foreach (BatchQueueItemViewModel item in Items)
         {
-            item.OutputMkvPath = EpisodeMatcher.BuildDefaultOutputPath(item.Model.PrimaryFilePath, dirOverride);
+            if (!item.Model.IsCustomOutputPath)
+            {
+                item.SetAutoOutputMkvPath(EpisodeMatcher.BuildDefaultOutputPath(
+                    item.Model.PrimaryFilePath,
+                    dirOverride,
+                    item.Model.AdditionalFilePaths,
+                    item.Model.PreparedProject?.PrimarySource,
+                    item.Model.PreparedProject));
+            }
         }
     }
 
@@ -202,22 +247,26 @@ public sealed partial class BatchQueueViewModel : ObservableObject
 
     public void AddPreparedProject(DubProject sourceProject, string outputPath, string? projectFilePath)
     {
-        if (sourceProject.PrimarySource is null) return;
+        if (IsRunning || IsScanning || sourceProject.PrimarySource is null) return;
 
         // Snapshot project via serialization so edits in Einzel-Editor do not mutate queued item unexpectedly
         string json = ProjectSerializer.Serialize(sourceProject, lastOutputPath: outputPath);
         (DubProject cloned, _, _, _) = ProjectSerializer.Deserialize(json);
 
         string name = Path.GetFileNameWithoutExtension(cloned.PrimarySource!.FilePath);
+        List<string> additionalPaths = cloned.AdditionalSources.Select(a => a.Source.FilePath).ToList();
+        string? dirOverride = string.IsNullOrWhiteSpace(OutputDirectory) ? null : OutputDirectory;
+        bool hasManualOutput = !string.IsNullOrWhiteSpace(outputPath);
         var model = new BatchQueueItem
         {
             DisplayName = EpisodeMatcher.ExtractEpisodeKey(name) ?? name,
             PrimaryFilePath = cloned.PrimarySource.FilePath,
-            AdditionalFilePaths = cloned.AdditionalSources.Select(a => a.Source.FilePath).ToList(),
+            AdditionalFilePaths = additionalPaths,
             ExistingProjectPath = projectFilePath,
-            OutputMkvPath = string.IsNullOrWhiteSpace(outputPath)
-                ? EpisodeMatcher.BuildDefaultOutputPath(cloned.PrimarySource.FilePath, string.IsNullOrWhiteSpace(OutputDirectory) ? null : OutputDirectory)
-                : outputPath,
+            OutputMkvPath = hasManualOutput
+                ? outputPath
+                : EpisodeMatcher.BuildDefaultOutputPath(cloned.PrimarySource.FilePath, dirOverride, additionalPaths, cloned.PrimarySource, cloned),
+            IsCustomOutputPath = hasManualOutput,
             IsSelected = true,
             Status = BatchItemStatus.SyncReady,
             StatusDetail = "Aus Einzel-Editor übernommen",
@@ -244,6 +293,7 @@ public sealed partial class BatchQueueViewModel : ObservableObject
     [RelayCommand]
     private void SelectAll(bool selected)
     {
+        if (IsRunning || IsScanning) return;
         foreach (BatchQueueItemViewModel item in Items)
         {
             item.IsSelected = selected;
@@ -253,7 +303,7 @@ public sealed partial class BatchQueueViewModel : ObservableObject
     [RelayCommand]
     private void RemoveItem(BatchQueueItemViewModel? item)
     {
-        if (item is null || IsRunning) return;
+        if (item is null || IsRunning || IsScanning) return;
         Items.Remove(item);
         UpdateBadge();
     }
@@ -261,7 +311,7 @@ public sealed partial class BatchQueueViewModel : ObservableObject
     [RelayCommand]
     private void ClearCompleted()
     {
-        if (IsRunning) return;
+        if (IsRunning || IsScanning) return;
         foreach (BatchQueueItemViewModel item in Items.Where(i => i.Model.Status is BatchItemStatus.Completed or BatchItemStatus.Skipped).ToList())
         {
             Items.Remove(item);
@@ -272,7 +322,7 @@ public sealed partial class BatchQueueViewModel : ObservableObject
     [RelayCommand]
     private void ClearAll()
     {
-        if (IsRunning) return;
+        if (IsRunning || IsScanning) return;
         Items.Clear();
         UpdateBadge();
         BatchStatusText = "Queue geleert.";
@@ -281,13 +331,13 @@ public sealed partial class BatchQueueViewModel : ObservableObject
     [RelayCommand]
     private async Task OpenInEditorAsync(BatchQueueItemViewModel? item)
     {
-        if (item is null || IsRunning) return;
+        if (item is null || IsRunning || IsScanning) return;
         await _openInEditorAsync(item.Model);
     }
 
     private async Task RunQueueCoreAsync(bool exportMkv)
     {
-        if (IsRunning || Items.Count == 0) return;
+        if (IsRunning || IsScanning || Items.Count == 0) return;
         if (!Items.Any(i => i.IsSelected))
         {
             BatchStatusText = "Keine Episode in der Queue ausgewählt.";

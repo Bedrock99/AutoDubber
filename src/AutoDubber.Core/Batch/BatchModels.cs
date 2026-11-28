@@ -54,6 +54,7 @@ public sealed class BatchQueueItem
     public IReadOnlyList<string> AdditionalFilePaths { get; set; } = [];
     public string? ExistingProjectPath { get; set; }
     public string OutputMkvPath { get; set; } = string.Empty;
+    public bool IsCustomOutputPath { get; set; }
     public bool IsSelected { get; set; } = true;
     public BatchItemStatus Status { get; set; } = BatchItemStatus.Pending;
     public string StatusDetail { get; set; } = "Wartet";

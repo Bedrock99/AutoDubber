@@ -85,6 +85,7 @@ public partial class MainWindow : Window
 
     private async void OnPrimaryDrop(object? sender, DragEventArgs e)
     {
+        if (!_viewModel.IsEditorIdle) return;
         string[] paths = ExtractFilePaths(e);
         if (paths.Length == 0) return;
 
@@ -97,6 +98,7 @@ public partial class MainWindow : Window
 
     private async void OnAdditionalDrop(object? sender, DragEventArgs e)
     {
+        if (!_viewModel.IsEditorIdle) return;
         string[] paths = ExtractFilePaths(e);
         if (paths.Length == 0) return;
 

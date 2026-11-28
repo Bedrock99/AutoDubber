@@ -33,6 +33,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private DateTime _lastPositionTimestampUtc = DateTime.UtcNow;
     private int _waveformPrefetchInFlight;
     private bool _suppressPlayerTrackSync;
+    private bool _suppressAutoOutputPathFlag;
+    private bool _hasCustomOutputPath;
     private bool _isTimelineDragging;
     private bool _disposed;
 
@@ -53,6 +55,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             BuildBatchTemplate,
             OpenBatchItemInEditorAsync,
             badge => _dispatchToUi(() => BatchTabHeader = badge));
+        Batch.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(BatchQueueViewModel.IsIdle) or nameof(BatchQueueViewModel.IsRunning) or nameof(BatchQueueViewModel.IsScanning))
+            {
+                OnPropertyChanged(nameof(CanAddToBatch));
+            }
+        };
     }
 
     public BatchQueueViewModel Batch { get; }
@@ -100,6 +109,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private AdditionalSourceViewModel? _selectedAdditionalSource;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanEditSync))]
     private bool _hasSelectedAdditionalSource;
 
     [ObservableProperty]
@@ -121,13 +131,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private string _playPauseText = "Play";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsEditorIdle))]
+    [NotifyPropertyChangedFor(nameof(CanEditSync))]
+    [NotifyPropertyChangedFor(nameof(CanAddToBatch))]
     private bool _isAnalyzingSync;
 
     [ObservableProperty]
     private FftModeOption _selectedFftMode = new(AutoSyncPrecision.Ultra, "500 Hz · 6s-Raster (empfohlen)");
-
-    [ObservableProperty]
-    private bool _useWhisperStage1;
 
     [ObservableProperty]
     private WhisperModelOption _selectedWhisperModel = new(WhisperModelSize.Small, "Small (~466 MB, empfohlen)");
@@ -138,12 +148,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [ObservableProperty]
     private bool _separateFullTrackWithAi;
 
+    public bool UseWhisperStage1 => SelectedWhisperModel.Size.HasValue;
     public bool IsAiVocalFilterSelected => SelectedVocalFilter.Mode == VocalSuppressionMode.MdxNetInstHq5;
 
     public IReadOnlyList<WhisperModelOption> AvailableWhisperModels { get; } =
     [
         new(WhisperModelSize.Small, "Small (~466 MB, empfohlen)"),
-        new(WhisperModelSize.Base, "Base (~142 MB, schnell)")
+        new(WhisperModelSize.Base, "Base (~142 MB, schnell)"),
+        new(null, "Aus (ohne Whisper)")
     ];
 
     public IReadOnlyList<VocalFilterOption> AvailableVocalFilters { get; } =
@@ -209,6 +221,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [ObservableProperty]
     private string _outputMkvPath = string.Empty;
 
+    partial void OnOutputMkvPathChanged(string value)
+    {
+        if (!_suppressAutoOutputPathFlag)
+        {
+            _hasCustomOutputPath = !string.IsNullOrWhiteSpace(value);
+        }
+    }
+
     [ObservableProperty]
     private string _selectedAudioCodec = "aac";
 
@@ -219,7 +239,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private bool _copyChapters = true;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsEditorIdle))]
+    [NotifyPropertyChangedFor(nameof(CanEditSync))]
+    [NotifyPropertyChangedFor(nameof(CanAddToBatch))]
     private bool _isExporting;
+
+    public bool IsEditorIdle => !IsExporting && !IsAnalyzingSync;
+    public bool CanEditSync => HasSelectedAdditionalSource && IsEditorIdle;
+    public bool CanAddToBatch => IsEditorIdle && Batch.IsIdle;
 
     [ObservableProperty]
     private double _exportProgressPercent;
@@ -368,6 +395,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     public async Task LoadPrimaryFileAsync(string filePath)
     {
+        if (!IsEditorIdle) return;
         try
         {
             StatusText = "Analysiere Hauptdatei…";
@@ -378,10 +406,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             _primaryWaveformCache = null;
             ApplyPrimaryMetadataToUi(source);
 
-            if (string.IsNullOrWhiteSpace(OutputMkvPath))
-            {
-                OutputMkvPath = SuggestOutputPath(source.FilePath);
-            }
+            _hasCustomOutputPath = false;
+            RefreshSuggestedOutputPath();
 
             RebuildTrackViewModels();
             await StartPreviewAtAsync(TimeSpan.Zero);
@@ -394,6 +420,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     public async Task AddAdditionalFilesAsync(IEnumerable<string> filePaths)
     {
+        if (!IsEditorIdle) return;
         try
         {
             var inspector = new FFprobeInspector();
@@ -419,6 +446,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             if (!addedAny) return;
 
             RebuildTrackViewModels();
+            RefreshSuggestedOutputPath();
             if (_project.PrimarySource is not null)
             {
                 await StartPreviewAtAsync(_currentMasterPosition);
@@ -437,7 +465,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [RelayCommand]
     private async Task RemoveAdditionalSourceAsync(AdditionalSourceViewModel? vm)
     {
-        if (vm is null) return;
+        if (vm is null || !IsEditorIdle) return;
 
         if (_project.RemoveAdditionalSource(vm.Id))
         {
@@ -448,6 +476,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             }
 
             RebuildTrackViewModels();
+            RefreshSuggestedOutputPath();
             if (_project.PrimarySource is not null && _project.OutputTracks.Any(t => t.IsEnabled))
             {
                 await StartPreviewAtAsync(_currentMasterPosition);
@@ -467,7 +496,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     private void MoveTrack(OutputTrackViewModel? track, int delta)
     {
-        if (track is null) return;
+        if (track is null || !IsEditorIdle) return;
         if (_project.MoveOutputTrack(track.Config.Id, delta))
         {
             RebuildTrackViewModels();
@@ -478,14 +507,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [RelayCommand]
     private void NudgeOffset(double deltaMs)
     {
-        if (SelectedAdditionalSource is null) return;
+        if (!IsEditorIdle || SelectedAdditionalSource is null) return;
         SelectedAdditionalSource.NudgeActiveOffset(deltaMs);
     }
 
     [RelayCommand]
     private void AddCutAtPlayhead()
     {
-        if (SelectedAdditionalSource is null || _project.PrimarySource is null)
+        if (!IsEditorIdle || SelectedAdditionalSource is null || _project.PrimarySource is null)
         {
             return;
         }
@@ -503,7 +532,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private void RemoveCutSegment(SyncSegmentItemViewModel? item = null)
     {
         SyncSegmentItemViewModel? target = item ?? SelectedAdditionalSource?.SelectedSegment;
-        if (SelectedAdditionalSource is null || target is not { IsBaseSegment: false })
+        if (!IsEditorIdle || SelectedAdditionalSource is null || target is not { IsBaseSegment: false })
         {
             return;
         }
@@ -549,7 +578,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [RelayCommand]
     private void ResetSync()
     {
-        if (SelectedAdditionalSource is null) return;
+        if (!IsEditorIdle || SelectedAdditionalSource is null) return;
         SelectedAdditionalSource.ApplySyncSilently(SyncSettings.Identity with
         {
             FillGapsWithPrimaryAudio = SelectedAdditionalSource.FillGapsWithPrimaryAudio
@@ -591,8 +620,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 Precision: SelectedFftMode.Precision,
                 VocalSuppression: SelectedVocalFilter.Mode,
                 SeparateFullTrackWithAi: SeparateFullTrackWithAi,
-                UseWhisperStage1: UseWhisperStage1,
-                WhisperModel: SelectedWhisperModel.Size,
+                UseWhisperStage1: SelectedWhisperModel.Size.HasValue,
+                WhisperModel: SelectedWhisperModel.Size ?? WhisperModelSize.Small,
                 StretchMode: mode);
 
             var progress = new Progress<string>(msg => _dispatchToUi(() => AutoSyncResultText = msg));
@@ -699,7 +728,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
         if (string.IsNullOrWhiteSpace(OutputMkvPath))
         {
-            OutputMkvPath = SuggestOutputPath(_project.PrimarySource.FilePath);
+            RefreshSuggestedOutputPath();
         }
 
         IsExporting = true;
@@ -769,9 +798,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [RelayCommand]
     private void AddCurrentToBatch()
     {
-        if (_project.PrimarySource is null)
+        if (!CanAddToBatch || _project.PrimarySource is null)
         {
-            StatusText = "Bitte zuerst mindestens eine Hauptdatei laden.";
+            StatusText = !CanAddToBatch
+                ? "Bitte warten, bis der laufende Vorgang beendet ist."
+                : "Bitte zuerst mindestens eine Hauptdatei laden.";
             return;
         }
 
@@ -820,8 +851,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 Precision: SelectedFftMode.Precision,
                 VocalSuppression: SelectedVocalFilter.Mode,
                 SeparateFullTrackWithAi: SeparateFullTrackWithAi,
-                UseWhisperStage1: UseWhisperStage1,
-                WhisperModel: SelectedWhisperModel.Size,
+                UseWhisperStage1: SelectedWhisperModel.Size.HasValue,
+                WhisperModel: SelectedWhisperModel.Size ?? WhisperModelSize.Small,
                 StretchMode: stretchMode),
             PreferExistingEpisodeProject: Batch.PreferExistingEpisodeProjects,
             SaveEpisodeProjectFile: Batch.SaveEpisodeProjects,
@@ -898,6 +929,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     public async Task LoadProjectAsync(string filePath)
     {
+        if (!IsEditorIdle) return;
         try
         {
             (DubProject loaded, AudioExportOptions audioOpts, bool copyChapters, string? lastOut) =
@@ -926,11 +958,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         SelectedAudioCodec = AvailableAudioCodecs.Contains(audioOpts.Codec) ? audioOpts.Codec : "aac";
         SelectedAudioBitrateKbps = audioOpts.BitrateKbps;
         CopyChapters = copyChapters;
-        OutputMkvPath = lastOut ?? string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(lastOut))
+        {
+            SetAutoOutputPath(lastOut, isCustom: !IsAutoGeneratedOutputName(lastOut));
+        }
+        else
+        {
+            _hasCustomOutputPath = false;
+            RefreshSuggestedOutputPath();
+        }
 
         if (_project.PrimarySource is not null)
         {
             ApplyPrimaryMetadataToUi(_project.PrimarySource);
+            if (!_hasCustomOutputPath)
+            {
+                RefreshSuggestedOutputPath();
+            }
         }
         else
         {
@@ -964,7 +1009,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     private void ApplyStretchFactor(double factor)
     {
-        if (SelectedAdditionalSource is null) return;
+        if (!IsEditorIdle || SelectedAdditionalSource is null) return;
         SelectedAdditionalSource.StretchFactor = Math.Round(factor, 7);
     }
 
@@ -1015,6 +1060,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 sourceLabel,
                 affectsPreviewPipeline =>
                 {
+                    RefreshSuggestedOutputPath();
                     if (affectsPreviewPipeline)
                     {
                         RequestDebouncedPreviewReload();
@@ -1401,12 +1447,39 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         });
     }
 
-    private static string SuggestOutputPath(string primaryPath)
+    private void RefreshSuggestedOutputPath()
     {
-        string dir = Path.GetDirectoryName(primaryPath) ?? string.Empty;
-        string name = Path.GetFileNameWithoutExtension(primaryPath);
-        return Path.Combine(dir, $"{name}.dubbed.mkv");
+        if (_hasCustomOutputPath || _project.PrimarySource is null)
+        {
+            return;
+        }
+
+        string suggested = SceneReleaseNamer.BuildDefaultOutputPath(
+            _project.PrimarySource.FilePath,
+            _project.AdditionalSources.Select(a => a.Source.FilePath).ToList(),
+            _project.PrimarySource,
+            _project);
+
+        SetAutoOutputPath(suggested, isCustom: false);
     }
+
+    private void SetAutoOutputPath(string path, bool isCustom)
+    {
+        _suppressAutoOutputPathFlag = true;
+        try
+        {
+            _hasCustomOutputPath = isCustom;
+            OutputMkvPath = path;
+        }
+        finally
+        {
+            _suppressAutoOutputPathFlag = false;
+        }
+    }
+
+    private static bool IsAutoGeneratedOutputName(string path) =>
+        path.EndsWith(".dubbed.mkv", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith($"-{SceneReleaseNamer.DefaultReleaseGroup}.mkv", StringComparison.OrdinalIgnoreCase);
 
     private static string FormatTime(TimeSpan ts) =>
         ts < TimeSpan.Zero ? "00:00:00" : ts.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture);
@@ -1473,7 +1546,7 @@ public sealed record WaveformSpanOption(double TotalSeconds, string Label)
     public override string ToString() => Label;
 }
 
-public sealed record WhisperModelOption(WhisperModelSize Size, string Label)
+public sealed record WhisperModelOption(WhisperModelSize? Size, string Label)
 {
     public override string ToString() => Label;
 }

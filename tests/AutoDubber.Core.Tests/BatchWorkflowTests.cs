@@ -20,6 +20,59 @@ public sealed class BatchWorkflowTests
     }
 
     [Fact]
+    public void SceneReleaseNamer_BuildsStandardGermanAndDualLanguageFilenames()
+    {
+        // Case 1: German-only WEB-DL h264 SD -> Mystery.Tales.S01E01.GERMAN.WEB-DL.x264-AutoDubber.mkv
+        var xPrim = CreateMockSource(true, 1) with
+        {
+            FilePath = @"D:\Serien\Mystery Tales\Mystery.Tales.S01E01.WEB-DL.mkv",
+            Tracks = [
+                new MediaTrack(0, 0, MediaTrackType.Video, "h264", null, null, "eng", null, 720, 540, "25/1", 25, null, null, null, null, null, new TrackDisposition(IsDefault: true))
+            ]
+        };
+        var xDub = CreateMockSource(false, 2) with { FilePath = @"D:\Serien\Mystery.Tales.S01E01.German.avi" };
+        var xProj = new DubProject();
+        xProj.SetPrimarySource(xPrim);
+        xProj.AddAdditionalSource(xDub);
+        xProj.OutputTracks.Single(t => t.SourceId == xDub.Id).OutputLanguage = "deu";
+
+        string singleLangName = SceneReleaseNamer.BuildSceneFileName(xPrim.FilePath, [xDub.FilePath], xPrim, xProj);
+        Assert.Equal("Mystery.Tales.S01E01.GERMAN.WEB-DL.x264-AutoDubber.mkv", singleLangName);
+
+        // Case 2: 2160p HEVC Master + German + English -> GERMAN.DL.2160p.WEB-DL.x265-AutoDubber.mkv
+        var dtsPrim = CreateMockSource(true, 3) with
+        {
+            FilePath = @"D:\Drive\Racing.Docs.S08E01.New.Kids.2160p.ATVP.WEB-DL.HEVC-GRP.mkv",
+            Tracks = [
+                new MediaTrack(0, 0, MediaTrackType.Video, "hevc", null, null, "eng", null, 3840, 2160, "24000/1001", 23.976, null, null, null, null, null, new TrackDisposition(IsDefault: true)),
+                new MediaTrack(1, 0, MediaTrackType.Audio, "eac3", null, null, "eng", "English", null, null, null, null, 48000, 6, "5.1", null, null, new TrackDisposition(IsDefault: true))
+            ]
+        };
+        var dtsDub = CreateMockSource(false, 4);
+        var dtsProj = new DubProject();
+        dtsProj.SetPrimarySource(dtsPrim);
+        dtsProj.AddAdditionalSource(dtsDub);
+        dtsProj.OutputTracks.Single(t => t.SourceId == dtsDub.Id).OutputLanguage = "deu";
+
+        string dlName = SceneReleaseNamer.BuildSceneFileName(dtsPrim.FilePath, [dtsDub.FilePath], dtsPrim, dtsProj);
+        Assert.Equal("Racing.Docs.S08E01.GERMAN.DL.2160p.WEB-DL.x265-AutoDubber.mkv", dlName);
+
+        // Case 3: Short numbered primary filename ("01 Pilot.mkv") paired with named German dub
+        var uPrim = CreateMockSource(true, 5) with
+        {
+            FilePath = @"D:\files\Sample.Series\s01e01\01 Pilot.mkv",
+            Tracks = [
+                new MediaTrack(0, 0, MediaTrackType.Video, "h264", null, null, "eng", null, 622, 472, "2997/100", 29.97, null, null, null, null, null, new TrackDisposition(IsDefault: true))
+            ]
+        };
+        string Sample.SeriesName = SceneReleaseNamer.BuildSceneFileName(
+            uPrim.FilePath,
+            [@"D:\files\Sample.Series\s01e01\Sample.Series.S01E01.German.avi"],
+            uPrim);
+        Assert.Equal("Sample.Series.S01E01.GERMAN.DL.x264-AutoDubber.mkv", Sample.SeriesName);
+    }
+
+    [Fact]
     public async Task PairTwoDirectoriesAndApplyTrackRules_MatchesEpisodesAndMapsMetadata()
     {
         string tempRoot = Path.Combine(Path.GetTempPath(), $"autodubber_batch_rules_{Guid.NewGuid():N}");

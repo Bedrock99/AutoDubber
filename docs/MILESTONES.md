@@ -111,7 +111,7 @@ Letzte Aktualisierung: **2026-11-27**
      - **Schnitt-Segment-Editor & Single-Pipeline-Concat**: `MainWindow` gliedert das Sync-Panel in drei Boxen (`DELAYS AUTOMATISCH ERZEUGEN`, `DELAYS`, `STRETCH`), bietet beim FFT die Zusatz-Option **„Ohne Stimmen“** (`pan=mono|c0=c0-c1` / Sprachband-Notch für M&E/SFX-Abgleich), zeigt alle Abschnitte mit vertikal ausgerichteten Delay-Boxen + `ms` (`1. Ab 00:00:00 – 00:12:58`, …), speichert alle `CutPoints` zuverlässig in `.autodubber.json` und rendert alles einheitlich als `asplit`/`atrim`/`adelay`/`concat`-Filtergraph (inkl. Schnittmarkern in `WaveformCompareView`).
      - UI-Button `Auto-Sync (FFT)` + Toggles `Extrem genau (500 Hz)` & `Ohne Stimmen` sowie **`Projekt speichern (Strg+S)`** und **`Projekt speichern unter…`** in der Toolbar.
      - **3-stufiges KI-/FFT-Sync-System in reinem C# (ohne Python, Single-EXE-fähig)**:
-       - **Stufe 1 (Whisper — optional per Checkbox, Standard `Small`)**: `WhisperJumpAnalyzer` (`Whisper.net` Vulkan/CPU) mit `.WithLanguage(trackTag | "auto")` + `.WithTranslate()` erkennt auch große Szenen-Sprünge (`> 45 s`) über beliebige Sprachen (EN/DE/ES/JA/RU/…) und schlägt bei fehlendem/`und` Sprach-Tag eine Übernahme per Bestätigungsdialog (`LanguageCodeMapper`, ISO 639-1 → 639-2) vor.
+       - **Stufe 1 (Whisper — Dropdown `Small` / `Base` / `Aus`, Standard `Small`)**: `WhisperJumpAnalyzer` (`Whisper.net` Vulkan/CPU) mit `.WithLanguage(trackTag | "auto")` + `.WithTranslate()` erkennt auch große Szenen-Sprünge (`> 45 s`) über beliebige Sprachen (EN/DE/ES/JA/RU/…) und schlägt bei fehlendem/`und` Sprach-Tag eine Übernahme per Bestätigungsdialog (`LanguageCodeMapper`, ISO 639-1 → 639-2) vor.
        - **Stufe 2 (Stimmenfilter — Standard `KI: MDX-Net Inst_HQ_5`)**: Dropdown zwischen `KI: MDX-Net Inst_HQ_5` (`MdxVocalSeparator` in reinem C# via DirectML/CPU Bluestein `5120`-STFT/ISTFT), `Non-AI: FFmpeg (L-R / Sprachband)` und `Aus (Original-Audio)`, plus Checkbox **`Ganze Spur`** (Anker-Fenster vs. gesamte Spur).
        - **Stufe 3 (FFT — Standard `500 Hz · 6s-Raster`)**: Dropdown zwischen `500 Hz · 6s-Raster (empfohlen)`, `500 Hz · 3s-Raster · ±120s (Tiefenscan)` (`AutoSyncPrecision.Deep`) und `200 Hz · 5 Anker (Schnell)`.
        - `AiModelManager` lädt Modelle on-demand mit Fortschrittsanzeige nach `%LOCALAPPDATA%\AutoDubber\models`.
@@ -142,4 +142,4 @@ Letzte Aktualisierung: **2026-11-27**
      - Real-Scan-Prüfung mit `EpisodeMatcher.ScanSeasonDirectoryAsync` gegen `files/Sample.Series` (`39` Episoden `S01E01`–`S03E12` inkl. `s01e01/project.autodubber.json`) und `files/Racing Docs` (`8` Episoden `S08E01`–`S08E08`, jeweils `2160p HEVC-GRP` als Hauptdatei + `1080p GERMAN` als Zusatzdatei).
 - **Verifiziert**:
   - `dotnet build AutoDubber.slnx` mit `0` Warnungen und `0` Fehlern.
-  - `dotnet test AutoDubber.slnx` mit `48/48` bestandenen Tests.
+  - `dotnet test AutoDubber.slnx` mit `49/49` bestandenen Tests.

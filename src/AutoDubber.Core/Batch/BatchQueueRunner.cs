@@ -78,6 +78,19 @@ public sealed class BatchQueueRunner
                 item.PreparedProject = project;
                 item.SyncSummary = FormatQuickSyncSummary(project);
 
+                if (!item.IsCustomOutputPath || string.IsNullOrWhiteSpace(item.OutputMkvPath))
+                {
+                    string? outDir = string.IsNullOrWhiteSpace(item.OutputMkvPath)
+                        ? null
+                        : Path.GetDirectoryName(item.OutputMkvPath);
+                    item.OutputMkvPath = EpisodeMatcher.BuildDefaultOutputPath(
+                        item.PrimaryFilePath,
+                        outDir,
+                        item.AdditionalFilePaths,
+                        project.PrimarySource,
+                        project);
+                }
+
                 if (template.SaveEpisodeProjectFile && !string.IsNullOrWhiteSpace(item.PrimaryFilePath))
                 {
                     string epDir = Path.GetDirectoryName(item.PrimaryFilePath) ?? string.Empty;

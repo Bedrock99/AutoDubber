@@ -105,7 +105,7 @@ public static partial class EpisodeMatcher
                 DisplayName = key ?? nameNoExt,
                 PrimaryFilePath = prim,
                 AdditionalFilePaths = matchedAdds,
-                OutputMkvPath = BuildDefaultOutputPath(prim, outputDirectoryOverride),
+                OutputMkvPath = BuildDefaultOutputPath(prim, outputDirectoryOverride, matchedAdds),
                 IsSelected = matchedAdds.Count > 0
             });
         }
@@ -252,20 +252,40 @@ public static partial class EpisodeMatcher
         FFprobeInspector inspector,
         CancellationToken ct)
     {
+        (string path, _) = await SelectPrimaryWithMetadataAsync(candidates, inspector, ct).ConfigureAwait(false);
+        return path;
+    }
+
+    internal static async Task<(string Path, MediaSource? Source)> SelectPrimaryWithMetadataAsync(
+        IReadOnlyList<string> candidates,
+        FFprobeInspector inspector,
+        CancellationToken ct)
+    {
         if (candidates.Count == 1)
         {
-            return candidates[0];
+            MediaSource? singleSrc = null;
+            try
+            {
+                singleSrc = await inspector.InspectAsync(candidates[0], isPrimary: true, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore ffprobe failures on optional single candidate
+            }
+
+            return (candidates[0], singleSrc);
         }
 
-        var scored = new List<(string Path, long Score)>(candidates.Count);
+        var scored = new List<(string Path, MediaSource? Source, long Score)>(candidates.Count);
         foreach (string path in candidates)
         {
             long score = 0;
+            MediaSource? src = null;
             string? videoCodec = null;
             long pixels = 0;
             try
             {
-                MediaSource src = await inspector.InspectAsync(path, isPrimary: false, ct).ConfigureAwait(false);
+                src = await inspector.InspectAsync(path, isPrimary: false, ct).ConfigureAwait(false);
                 MediaTrack? vid = src.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Video);
                 pixels = (long)(vid?.Width ?? 0) * (vid?.Height ?? 0);
                 videoCodec = vid?.CodecName;
@@ -308,10 +328,11 @@ public static partial class EpisodeMatcher
 
             score += Math.Clamp(new FileInfo(path).Length / (1024 * 1024), 0, 5_000) * 100;
 
-            scored.Add((path, score));
+            scored.Add((path, src, score));
         }
 
-        return scored.OrderByDescending(s => s.Score).First().Path;
+        (string bestPath, MediaSource? bestSrc, _) = scored.OrderByDescending(s => s.Score).First();
+        return (bestPath, bestSrc);
     }
 
     private static async Task<BatchQueueItem?> TryCreateItemFromEpisodeDirectoryAsync(
@@ -321,7 +342,7 @@ public static partial class EpisodeMatcher
         CancellationToken ct)
     {
         List<string> mediaFiles = EnumerateMediaFiles(episodeDir)
-            .Where(f => !f.EndsWith(".dubbed.mkv", StringComparison.OrdinalIgnoreCase))
+            .Where(f => !IsGeneratedOutputFile(f))
             .ToList();
 
         if (mediaFiles.Count == 0)
@@ -333,16 +354,19 @@ public static partial class EpisodeMatcher
             .FirstOrDefault();
 
         string? primary = null;
+        MediaSource? primarySource = null;
+        DubProject? savedProj = null;
         List<string>? additional = null;
 
         if (existingProject is not null)
         {
             try
             {
-                (DubProject savedProj, _, _, _) = await ProjectSerializer.LoadFromFileAsync(existingProject, ct).ConfigureAwait(false);
+                (savedProj, _, _, _) = await ProjectSerializer.LoadFromFileAsync(existingProject, ct).ConfigureAwait(false);
                 if (savedProj.PrimarySource is not null && File.Exists(savedProj.PrimarySource.FilePath))
                 {
                     primary = savedProj.PrimarySource.FilePath;
+                    primarySource = savedProj.PrimarySource;
                     additional = savedProj.AdditionalSources
                         .Select(a => a.Source.FilePath)
                         .Where(File.Exists)
@@ -352,12 +376,13 @@ public static partial class EpisodeMatcher
             catch
             {
                 // Ignore corrupt project file during directory scan and fall back to auto detection
+                savedProj = null;
             }
         }
 
         if (primary is null)
         {
-            primary = await SelectPrimaryFileAsync(mediaFiles, inspector, ct).ConfigureAwait(false);
+            (primary, primarySource) = await SelectPrimaryWithMetadataAsync(mediaFiles, inspector, ct).ConfigureAwait(false);
             additional = mediaFiles
                 .Where(f => !string.Equals(f, primary, StringComparison.OrdinalIgnoreCase))
                 .ToList();
@@ -375,7 +400,7 @@ public static partial class EpisodeMatcher
             PrimaryFilePath = primary,
             AdditionalFilePaths = additional,
             ExistingProjectPath = existingProject,
-            OutputMkvPath = BuildDefaultOutputPath(primary, outputDirectoryOverride),
+            OutputMkvPath = BuildDefaultOutputPath(primary, outputDirectoryOverride, additional, primarySource, savedProj),
             IsSelected = additional.Count > 0 || existingProject is not null,
             StatusDetail = existingProject is not null ? "Projekt (.autodubber.json) vorhanden" : "Bereit"
         };
@@ -388,7 +413,7 @@ public static partial class EpisodeMatcher
         CancellationToken ct)
     {
         List<string> mediaFiles = EnumerateMediaFiles(directory)
-            .Where(f => !f.EndsWith(".dubbed.mkv", StringComparison.OrdinalIgnoreCase))
+            .Where(f => !IsGeneratedOutputFile(f))
             .ToList();
 
         var grouped = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -406,7 +431,7 @@ public static partial class EpisodeMatcher
         var items = new List<BatchQueueItem>();
         foreach ((string epKey, List<string> group) in grouped.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
         {
-            string primary = await SelectPrimaryFileAsync(group, inspector, ct).ConfigureAwait(false);
+            (string primary, MediaSource? primarySrc) = await SelectPrimaryWithMetadataAsync(group, inspector, ct).ConfigureAwait(false);
             List<string> additional = group.Where(f => !string.Equals(f, primary, StringComparison.OrdinalIgnoreCase)).ToList();
 
             items.Add(new BatchQueueItem
@@ -414,7 +439,7 @@ public static partial class EpisodeMatcher
                 DisplayName = epKey,
                 PrimaryFilePath = primary,
                 AdditionalFilePaths = additional,
-                OutputMkvPath = BuildDefaultOutputPath(primary, outputDirectoryOverride),
+                OutputMkvPath = BuildDefaultOutputPath(primary, outputDirectoryOverride, additional, primarySrc),
                 IsSelected = additional.Count > 0,
                 StatusDetail = additional.Count > 0 ? "Bereit" : "Keine Zusatzdatei"
             });
@@ -423,14 +448,22 @@ public static partial class EpisodeMatcher
         return items;
     }
 
-    public static string BuildDefaultOutputPath(string primaryPath, string? outputDirectoryOverride)
-    {
-        string targetDir = !string.IsNullOrWhiteSpace(outputDirectoryOverride)
-            ? outputDirectoryOverride
-            : (Path.GetDirectoryName(primaryPath) ?? string.Empty);
-        string baseName = Path.GetFileNameWithoutExtension(primaryPath);
-        return Path.Combine(targetDir, $"{baseName}.dubbed.mkv");
-    }
+    public static string BuildDefaultOutputPath(
+        string primaryPath,
+        string? outputDirectoryOverride,
+        IReadOnlyList<string>? additionalPaths = null,
+        MediaSource? primarySource = null,
+        DubProject? project = null) =>
+        SceneReleaseNamer.BuildDefaultOutputPath(
+            primaryPath,
+            additionalPaths,
+            primarySource,
+            project,
+            outputDirectoryOverride);
+
+    private static bool IsGeneratedOutputFile(string filePath) =>
+        filePath.EndsWith(".dubbed.mkv", StringComparison.OrdinalIgnoreCase) ||
+        filePath.EndsWith($"-{SceneReleaseNamer.DefaultReleaseGroup}.mkv", StringComparison.OrdinalIgnoreCase);
 
     private static List<string> EnumerateMediaFiles(string directory) =>
         Directory.EnumerateFiles(directory)
