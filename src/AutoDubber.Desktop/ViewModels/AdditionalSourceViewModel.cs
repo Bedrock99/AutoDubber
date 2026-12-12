@@ -1,9 +1,31 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using AutoDubber.Core.Models;
+using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace AutoDubber.Desktop.ViewModels;
+
+/// <summary>
+/// Repeating high-contrast palette mapping delay segments to matching colors in both the list and trackbar.
+/// </summary>
+public static class SegmentColorPalette
+{
+    private static readonly IBrush[] Brushes =
+    [
+        new SolidColorBrush(Color.Parse("#4FA8FF")), // Sky Blue
+        new SolidColorBrush(Color.Parse("#FFA048")), // Amber Orange
+        new SolidColorBrush(Color.Parse("#4FD18B")), // Emerald Green
+        new SolidColorBrush(Color.Parse("#D97BFF")), // Violet Purple
+        new SolidColorBrush(Color.Parse("#FF6B81")), // Coral Pink
+        new SolidColorBrush(Color.Parse("#3ED8D8")), // Cyan Teal
+        new SolidColorBrush(Color.Parse("#FFD454")), // Warm Gold
+        new SolidColorBrush(Color.Parse("#9CB4FF"))  // Periwinkle Indigo
+    ];
+
+    public static IBrush GetBrush(int zeroBasedIndex) =>
+        Brushes[((zeroBasedIndex % Brushes.Length) + Brushes.Length) % Brushes.Length];
+}
 
 /// <summary>
 /// ViewModel representing either the base sync segment (from 00:00:00) or an explicit cut-point segment.
@@ -35,9 +57,12 @@ public sealed partial class SyncSegmentItemViewModel : ObservableObject
                 _segmentNumber = value;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(RangeText));
+                OnPropertyChanged(nameof(SegmentBrush));
             }
         }
     }
+
+    public IBrush SegmentBrush => SegmentColorPalette.GetBrush(Math.Max(0, SegmentNumber - 1));
 
     public double? MasterEndMs
     {
@@ -140,6 +165,8 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
 
     public ObservableCollection<SyncSegmentItemViewModel> Segments { get; } = [];
 
+    public event Action? SegmentsVisualChanged;
+
     [ObservableProperty]
     private SyncSegmentItemViewModel? _selectedSegment;
 
@@ -193,6 +220,7 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
     partial void OnSelectedSegmentChanged(SyncSegmentItemViewModel? value)
     {
         OnPropertyChanged(nameof(ActiveOffsetMs));
+        SegmentsVisualChanged?.Invoke();
     }
 
     partial void OnOffsetMsChanged(double value)
@@ -204,6 +232,7 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
 
         OnPropertyChanged(nameof(ActiveOffsetMs));
         CommitSync();
+        SegmentsVisualChanged?.Invoke();
     }
 
     partial void OnStretchFactorChanged(double value) => CommitSync();
@@ -222,6 +251,7 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
             FillGapsWithPrimaryAudio = sync.FillGapsWithPrimaryAudio;
             Model.Sync = sync;
             OnPropertyChanged(nameof(ActiveOffsetMs));
+            SegmentsVisualChanged?.Invoke();
         }
         finally
         {
@@ -255,6 +285,7 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
         RefreshSegmentBounds();
         OnPropertyChanged(nameof(HasCutSegments));
         CommitSync();
+        SegmentsVisualChanged?.Invoke();
         return item;
     }
 
@@ -275,6 +306,7 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
         RefreshSegmentBounds();
         OnPropertyChanged(nameof(HasCutSegments));
         CommitSync();
+        SegmentsVisualChanged?.Invoke();
         return true;
     }
 
@@ -282,6 +314,7 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
     {
         _masterDurationMs = masterDuration is { } d && d > TimeSpan.Zero ? d.TotalMilliseconds : null;
         RefreshSegmentBounds();
+        SegmentsVisualChanged?.Invoke();
     }
 
     public void NudgeActiveOffset(double deltaMs)
@@ -337,6 +370,7 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
 
         OnPropertyChanged(nameof(ActiveOffsetMs));
         CommitSync();
+        SegmentsVisualChanged?.Invoke();
     }
 
     private void CommitSync(bool notifyListeners = true)

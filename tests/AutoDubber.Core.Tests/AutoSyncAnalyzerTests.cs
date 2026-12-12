@@ -550,4 +550,138 @@ public sealed class AutoSyncAnalyzerTests
         Assert.Equal(900_000.0, merged[1].StartMs);
         Assert.Equal(3200.0, merged[1].FineOffsetMs);
     }
+
+    [Fact]
+    public void ScanDenseGrid_EvaluatesAllOverlappingWhisperCorridors_WhenFirstHintIsBogus()
+    {
+        const int rate = AutoSyncAnalyzer.CoarseEnvelopeRateHz; // 25 Hz
+        const double durSec = 260.0;
+        const double trueOffsetSec = -95.0; // outside +-45s of base 0ms corridor
+
+        var rng = new Random(77);
+        var masterEnv = new double[(int)(durSec * rate)];
+        var secEnv = new double[(int)((durSec + 130.0) * rate)];
+        for (int i = 0; i < secEnv.Length; i++)
+        {
+            secEnv[i] = (rng.NextDouble() - 0.5) * 0.25;
+        }
+
+        for (int i = 0; i < masterEnv.Length; i++)
+        {
+            double signal = (rng.NextDouble() - 0.5) * 3.0;
+            masterEnv[i] = signal;
+            int secIdx = i - (int)Math.Round(trueOffsetSec * rate);
+            if (secIdx >= 0 && secIdx < secEnv.Length)
+            {
+                secEnv[secIdx] = signal;
+            }
+        }
+
+        // First corridor at t=[50..130] is completely bogus (-210s), second corridor is the real -95s!
+        var corridors = new List<WhisperCorridorHint>
+        {
+            new(50.0, 130.0, -210_000.0, 0.55),
+            new(50.0, 130.0, -95_000.0, 0.75)
+        };
+
+        List<AnchorSyncMatch> matches = AutoSyncAnalyzer.ScanDenseGrid(
+            masterEnv,
+            secEnv,
+            durSec,
+            stretch: 1.0,
+            centerOffsetMs: 0.0,
+            gridStepSec: 12.0,
+            windowSec: 20.0,
+            corridorHalfSec: 30.0,
+            whisperCorridors: corridors,
+            ct: CancellationToken.None);
+
+        List<AnchorSyncMatch> inWindow = matches
+            .Where(m => m.MasterTimeSeconds is >= 50.0 and <= 105.0)
+            .ToList();
+        Assert.NotEmpty(inWindow);
+        Assert.All(inWindow, m => Assert.InRange(m.MeasuredOffsetMsAtAnchor, -95_500.0, -94_500.0));
+    }
+
+    [Fact]
+    public void SegmentDenseMatches_DropsExtremeTransientExcursionSpike_BetweenDifferentCutPlateaus()
+    {
+        var matches = new List<AnchorSyncMatch>();
+        // Plateau 1: -13,000 ms
+        for (int i = 0; i < 8; i++)
+        {
+            double t = 60.0 + (i * 6.0);
+            matches.Add(new AnchorSyncMatch(t, t + 13.0, -13_000.0, 0.72, 6.8));
+        }
+        // Extreme spurious Whisper excursion spike (< 6 anchors): -120,000 ms
+        for (int i = 0; i < 4; i++)
+        {
+            double t = 114.0 + (i * 6.0);
+            matches.Add(new AnchorSyncMatch(t, t + 120.0, -120_000.0, 0.48, 4.2));
+        }
+        // Plateau 2 after a real 4.6s cut: -17,600 ms
+        for (int i = 0; i < 8; i++)
+        {
+            double t = 144.0 + (i * 6.0);
+            matches.Add(new AnchorSyncMatch(t, t + 17.6, -17_600.0, 0.75, 7.1));
+        }
+
+        List<(double StartMs, double CoarseOffsetMs, List<AnchorSyncMatch> SegmentAnchors)> segments =
+            AutoSyncAnalyzer.SegmentDenseMatches(matches, null, -13_000.0);
+
+        Assert.Equal(2, segments.Count);
+        Assert.InRange(segments[0].CoarseOffsetMs, -13_100.0, -12_900.0);
+        Assert.InRange(segments[1].CoarseOffsetMs, -17_700.0, -17_500.0);
+    }
+
+    [Fact]
+    public void RefineCutBoundaryAndSilence_NarrowsCutToTrueTransitionInsteadOfFarQuietPause()
+    {
+        const int rate = AutoSyncAnalyzer.CoarseEnvelopeRateHz; // 25 Hz
+        const double durSec = 160.0;
+        const double cutTrueSec = 113.0;
+        const double oldOffsetSec = 1.0;
+        const double newOffsetSec = 5.0;
+
+        var rng = new Random(99);
+        var masterEnv = new double[(int)(durSec * rate)];
+        var secEnv = new double[(int)(durSec * rate)];
+
+        for (int i = 0; i < masterEnv.Length; i++)
+        {
+            masterEnv[i] = Math.Sin(i * 0.27) + (0.8 * Math.Cos(i * 0.71)) + ((rng.NextDouble() - 0.5) * 1.2);
+        }
+
+        for (int tBin = 0; tBin < masterEnv.Length; tBin++)
+        {
+            double t = tBin / (double)rate;
+            double off = t < cutTrueSec ? oldOffsetSec : newOffsetSec;
+            int sBin = tBin - (int)Math.Round(off * rate);
+            if (sBin >= 0 && sBin < secEnv.Length)
+            {
+                secEnv[sBin] = masterEnv[tBin];
+            }
+        }
+
+        // Loud PCM everywhere EXCEPT two silent pauses:
+        // - True pause right at the audio cut (113.0s)
+        // - Decoy deeper/longer silence far after the cut (125.0s), which the old broad finder would pick!
+        var pcm = new short[(int)(durSec * AutoSyncAnalyzer.AnalysisSampleRate)];
+        Array.Fill(pcm, (short)12000);
+        int trueSilentStart = (int)(112.8 * AutoSyncAnalyzer.AnalysisSampleRate);
+        Array.Clear(pcm, trueSilentStart, (int)(0.4 * AutoSyncAnalyzer.AnalysisSampleRate));
+        int decoySilentStart = (int)(124.5 * AutoSyncAnalyzer.AnalysisSampleRate);
+        Array.Clear(pcm, decoySilentStart, (int)(1.0 * AutoSyncAnalyzer.AnalysisSampleRate));
+
+        double refinedCutSec = AutoSyncAnalyzer.RefineCutBoundaryAndSilence(
+            masterEnv,
+            secEnv,
+            pcm,
+            oldOffsetMs: oldOffsetSec * 1000.0,
+            newOffsetMs: newOffsetSec * 1000.0,
+            prevOldAnchorSec: 100.0,
+            nextNewAnchorSec: 118.0);
+
+        Assert.InRange(refinedCutSec, 112.5, 113.5);
+    }
 }

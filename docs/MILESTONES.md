@@ -161,3 +161,15 @@ Letzte Aktualisierung: **2026-11-27**
 - **Verifiziert**:
   - `dotnet build AutoDubber.slnx -c Release` mit `0` Warnungen und `0` Fehlern.
   - `dotnet test AutoDubber.slnx` mit `56/56` bestandenen Tests.
+
+---
+
+## v1.2.0 — Multi-Korridor-Whisper, Spike-Bereinigung & 5s-Schnittpräzisierung (`done`)
+- **Umgesetzt**:
+  1. **Alle eindeutigen Whisper-Korridore prüfen (`ScanDenseGrid`)**: Überlappen mehrere Whisper-Korridore an einer Zeitposition (`±15 s`), testet `ScanDenseGrid` jeden deutlich unterschiedlichen Offset (`> 15 s` Abstand) statt per `FirstOrDefault` am ersten (ggf. fehlerhaften) Treffer hängenzubleiben.
+  2. **Ausreißer-Spike-Bereinigung (`SegmentDenseMatches`)**: Kurze Fehl-Korridor-Spikes (`< 6` Anker, Ausschlag `> 15 s` bzw. `> 3×` Nachbarabstand in derselben Richtung mit sofortigem Rücksprung) werden auch dann sauber entfernt, wenn die Nachbarsegmente durch einen echten Schnitt unterschiedliche Offsets haben.
+  3. **Feine Schnittgrenzen-Eingrenzung (`RefineCutBoundaryAndSilence`)**: Statt über ein breites 20–30-s-Loch blind die leiseste Stelle zu suchen, grenzt ein **5-s-Gleitfenster in 1-s-Schritten** (`ComputeBestLocalNcc` gegen alten/neuen Offset) den exakten Umschaltpunkt auf **`±2,5 s`** ein, bevor das 200-ms-Stille-Snapping greift.
+  4. **Farbige Delay-Leiste & UI**: Farbige Segment-Felder direkt unter der Wiedergabe-Trackbar (`DelaySegmentsTrackBarView` inkl. Hover-Tooltip & Auswahl-Highlight) sowie passende Farbboxen je Delay-Eintrag (`SegmentColorPalette`, 8-fach rotierend) implementiert; Version auf **`1.2.0`** angehoben (`AutoDubber.Desktop.csproj`, `README.md`, `docs/`).
+- **Verifiziert**:
+  - `dotnet build AutoDubber.slnx -c Release` mit `0` Warnungen und `0` Fehlern.
+  - `dotnet test AutoDubber.slnx` mit `59/59` bestandenen Tests.

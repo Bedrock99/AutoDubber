@@ -511,7 +511,7 @@ public sealed class AutoSyncAnalyzer
             cancellationToken);
 
         List<(double StartMs, double CoarseOffsetMs, List<AnchorSyncMatch> SegmentAnchors)> segments =
-            SegmentDenseMatches(denseMatches, fullMasterPcm, baseCoarseOffsetMs);
+            SegmentDenseMatches(denseMatches, fullMasterPcm, baseCoarseOffsetMs, masterEnv25: mGridEnv, secondaryScaled25: sScaledEnv);
 
         // Fix 1 & 4: Detect linear stretch drift hidden as many small cuts or missed in Pass 1
         bool driftReScanned = false;
@@ -539,13 +539,13 @@ public sealed class AutoSyncAnalyzer
                 corridorHalfSec: corridorHalfSec,
                 whisperResult?.Corridors,
                 cancellationToken);
-            segments = SegmentDenseMatches(denseMatches, fullMasterPcm, baseCoarseOffsetMs);
+            segments = SegmentDenseMatches(denseMatches, fullMasterPcm, baseCoarseOffsetMs, masterEnv25: mGridEnv, secondaryScaled25: sScaledEnv);
         }
 
         string? staircaseNote = null;
         if (HasMonotonicDriftStaircase(segments))
         {
-            segments = SegmentDenseMatches(denseMatches, fullMasterPcm, baseCoarseOffsetMs, minOffsetStepMs: 450.0);
+            segments = SegmentDenseMatches(denseMatches, fullMasterPcm, baseCoarseOffsetMs, minOffsetStepMs: 450.0, masterEnv25: mGridEnv, secondaryScaled25: sScaledEnv);
             staircaseNote = "⚠ Mehrere kleine Drift-Sprünge erkannt – Schnitt-Schwelle erhöht, ggf. Stretch manuell prüfen.";
         }
 
@@ -649,7 +649,7 @@ public sealed class AutoSyncAnalyzer
             cutWarning);
     }
 
-    private static List<AnchorSyncMatch> ScanDenseGrid(
+    internal static List<AnchorSyncMatch> ScanDenseGrid(
         double[] masterEnv25,
         double[] secondaryScaled25,
         double masterDurationSec,
@@ -678,15 +678,24 @@ public sealed class AutoSyncAnalyzer
             AnchorSyncMatch? bestMatch = EvaluateCorridorSlice(
                 refSlice, secondaryScaled25, mStart, windowBins, corridorHalfBins, stretch, centerOffsetMs);
 
-            // If Stage 1 Whisper detected a large offset corridor covering mStart (> 25s away), evaluate it too!
+            // Evaluate ALL distinct Whisper corridors covering mStart (instead of only the first match,
+            // so a spurious bogus corridor never shadows the true offset at this timestamp).
             if (whisperCorridors is { Count: > 0 })
             {
-                WhisperCorridorHint? hint = whisperCorridors.FirstOrDefault(c =>
-                    mStart >= c.MasterStartSec - 15.0 &&
-                    mStart <= c.MasterEndSec + 15.0 &&
-                    Math.Abs(c.EstimatedOffsetMs - centerOffsetMs) > 25_000.0);
-                if (hint is not null)
+                var testedCenters = new List<double> { centerOffsetMs };
+                foreach (WhisperCorridorHint hint in whisperCorridors)
                 {
+                    if (mStart < hint.MasterStartSec - 15.0 || mStart > hint.MasterEndSec + 15.0)
+                    {
+                        continue;
+                    }
+
+                    if (testedCenters.Any(c => Math.Abs(hint.EstimatedOffsetMs - c) <= 15_000.0))
+                    {
+                        continue;
+                    }
+
+                    testedCenters.Add(hint.EstimatedOffsetMs);
                     AnchorSyncMatch? whisperMatch = EvaluateCorridorSlice(
                         refSlice, secondaryScaled25, mStart, windowBins, corridorHalfBins, stretch, hint.EstimatedOffsetMs);
                     if (whisperMatch is not null &&
@@ -740,7 +749,9 @@ public sealed class AutoSyncAnalyzer
         IReadOnlyList<AnchorSyncMatch> denseMatches,
         short[]? fullMasterPcm,
         double fallbackOffsetMs,
-        double minOffsetStepMs = 200.0)
+        double minOffsetStepMs = 200.0,
+        double[]? masterEnv25 = null,
+        double[]? secondaryScaled25 = null)
     {
         List<AnchorSyncMatch> reliable = denseMatches
             .Where(a => a.ZScore >= 3.5 && a.NormalizedCorrelation >= 0.30)
@@ -819,17 +830,24 @@ public sealed class AutoSyncAnalyzer
                             Math.Abs(a.MeasuredOffsetMsAtAnchor - currentMedian) <= plateauToleranceMs);
                         if (tighterOld is not null)
                         {
-                            prevSec = tighterOld.MasterTimeSeconds + 6.0;
+                            prevSec = tighterOld.MasterTimeSeconds;
                         }
 
                         AnchorSyncMatch? tighterNew = orderedAll.FirstOrDefault(a =>
-                            a.MasterTimeSeconds > prevSec - 6.0 &&
+                            a.MasterTimeSeconds >= prevSec &&
                             a.MasterTimeSeconds <= nextSec &&
                             a.NormalizedCorrelation >= 0.25 &&
                             Math.Abs(a.MeasuredOffsetMsAtAnchor - newMedian) <= plateauToleranceMs);
-                        double gapEnd = (tighterNew?.MasterTimeSeconds ?? nextSec) + 12.0;
+                        double tightNewSec = tighterNew?.MasterTimeSeconds ?? nextSec;
 
-                        double cutSec = FindQuietestPauseInRange(fullMasterPcm, prevSec, gapEnd);
+                        double cutSec = RefineCutBoundaryAndSilence(
+                            masterEnv25,
+                            secondaryScaled25,
+                            fullMasterPcm,
+                            currentMedian,
+                            newMedian,
+                            prevSec,
+                            tightNewSec);
 
                         currentSegmentStartMs = cutSec * 1000.0;
                         currentAnchors = [curr];
@@ -852,14 +870,44 @@ public sealed class AutoSyncAnalyzer
             segments.Add((currentSegmentStartMs, currentMedian, currentAnchors));
         }
 
-        // Collapse any short sandwich blip (e.g., an instrumental break whose neighbors have the same offset)
+        // Collapse short sandwich blips AND drop isolated extreme wrong-corridor spike segments
         for (int s = segments.Count - 2; s >= 1; s--)
         {
-            if (segments[s].SegmentAnchors.Count < 6 &&
-                Math.Abs(segments[s - 1].CoarseOffsetMs - segments[s + 1].CoarseOffsetMs) <= plateauToleranceMs)
+            if (segments[s].SegmentAnchors.Count >= 6)
+            {
+                continue;
+            }
+
+            double prevOffset = segments[s - 1].CoarseOffsetMs;
+            double currOffset = segments[s].CoarseOffsetMs;
+            double nextOffset = segments[s + 1].CoarseOffsetMs;
+
+            if (Math.Abs(prevOffset - nextOffset) <= plateauToleranceMs)
             {
                 segments[s - 1].SegmentAnchors.AddRange(segments[s + 1].SegmentAnchors);
                 segments.RemoveAt(s + 1);
+                segments.RemoveAt(s);
+                continue;
+            }
+
+            double diffFromPrev = currOffset - prevOffset;
+            double diffFromNext = currOffset - nextOffset;
+            double neighborGap = Math.Abs(prevOffset - nextOffset);
+            if (Math.Sign(diffFromPrev) == Math.Sign(diffFromNext) &&
+                Math.Min(Math.Abs(diffFromPrev), Math.Abs(diffFromNext)) > Math.Max(15_000.0, neighborGap * 3.0))
+            {
+                double prevLastSec = segments[s - 1].SegmentAnchors[^1].MasterTimeSeconds;
+                double nextFirstSec = segments[s + 1].SegmentAnchors[0].MasterTimeSeconds;
+                double snappedCutSec = RefineCutBoundaryAndSilence(
+                    masterEnv25,
+                    secondaryScaled25,
+                    fullMasterPcm,
+                    prevOffset,
+                    nextOffset,
+                    prevLastSec,
+                    nextFirstSec);
+
+                segments[s + 1] = (snappedCutSec * 1000.0, nextOffset, segments[s + 1].SegmentAnchors);
                 segments.RemoveAt(s);
             }
         }
@@ -1163,7 +1211,144 @@ public sealed class AutoSyncAnalyzer
         return (score, inliers);
     }
 
-    internal static double FindQuietestPauseInRange(short[]? pcm8k, double startSec, double endSec)
+    internal static double RefineCutBoundaryAndSilence(
+        double[]? masterEnv25,
+        double[]? secondaryScaled25,
+        short[]? fullMasterPcm,
+        double oldOffsetMs,
+        double newOffsetMs,
+        double prevOldAnchorSec,
+        double nextNewAnchorSec)
+    {
+        if (masterEnv25 is { Length: > 0 } && secondaryScaled25 is { Length: > 0 })
+        {
+            const double probeSec = 5.0;
+            const int probeBins = (int)(probeSec * CoarseEnvelopeRateHz);
+            double scanStart = Math.Max(0.0, prevOldAnchorSec);
+            double scanEnd = Math.Max(scanStart + probeSec, nextNewAnchorSec + 16.0);
+            int maxSteps = Math.Min(60, (int)Math.Floor(scanEnd - scanStart) + 1);
+
+            var probes = new List<(double MidSec, double NccOld, double NccNew)>(maxSteps);
+            double maxObservedNcc = 0.0;
+
+            for (double t = scanStart; t <= scanEnd && probes.Count < maxSteps; t += 1.0)
+            {
+                int mBin = (int)(t * CoarseEnvelopeRateHz);
+                if (mBin + probeBins > masterEnv25.Length)
+                {
+                    break;
+                }
+
+                ReadOnlySpan<double> refSlice = masterEnv25.AsSpan(mBin, probeBins);
+                double nccOld = ComputeBestLocalNcc(refSlice, secondaryScaled25, t - (oldOffsetMs / 1000.0), CoarseEnvelopeRateHz);
+                double nccNew = ComputeBestLocalNcc(refSlice, secondaryScaled25, t - (newOffsetMs / 1000.0), CoarseEnvelopeRateHz);
+                maxObservedNcc = Math.Max(maxObservedNcc, Math.Max(nccOld, nccNew));
+                probes.Add((t + (probeSec * 0.5), nccOld, nccNew));
+            }
+
+            if (probes.Count >= 4 && maxObservedNcc >= 0.25)
+            {
+                double bestScore = double.NegativeInfinity;
+                double bestSplitSec = probes[probes.Count / 2].MidSec;
+
+                for (int splitIdx = 1; splitIdx < probes.Count; splitIdx++)
+                {
+                    double score = 0.0;
+                    for (int k = 0; k < splitIdx; k++)
+                    {
+                        score += probes[k].NccOld - probes[k].NccNew;
+                    }
+                    for (int k = splitIdx; k < probes.Count; k++)
+                    {
+                        score += probes[k].NccNew - probes[k].NccOld;
+                    }
+
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        bestSplitSec = (probes[splitIdx - 1].MidSec + probes[splitIdx].MidSec) * 0.5;
+                    }
+                }
+
+                if (bestScore > 0.2)
+                {
+                    return FindQuietestPauseInRange(
+                        fullMasterPcm,
+                        Math.Max(0.0, bestSplitSec - 2.5),
+                        bestSplitSec + 2.5,
+                        expandTailSec: 0.0);
+                }
+            }
+        }
+
+        double fallbackStart = prevOldAnchorSec + 6.0;
+        double fallbackEnd = Math.Max(fallbackStart + 1.0, nextNewAnchorSec + 12.0);
+        return FindQuietestPauseInRange(fullMasterPcm, fallbackStart, fallbackEnd);
+    }
+
+    private static double ComputeBestLocalNcc(
+        ReadOnlySpan<double> refSlice,
+        double[] secEnv,
+        double expectedStartSec,
+        int envRateHz,
+        int maxLagBins = 8)
+    {
+        int n = refSlice.Length;
+        double refSum = 0.0;
+        for (int i = 0; i < n; i++) refSum += refSlice[i];
+        double refMean = refSum / n;
+
+        double refVar = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double d = refSlice[i] - refMean;
+            refVar += d * d;
+        }
+        if (refVar <= 1e-9)
+        {
+            return 0.0;
+        }
+
+        int baseStart = (int)Math.Round(expectedStartSec * envRateHz);
+        double bestNcc = 0.0;
+
+        for (int lag = -maxLagBins; lag <= maxLagBins; lag++)
+        {
+            int sStart = baseStart + lag;
+            if (sStart < 0 || sStart + n > secEnv.Length)
+            {
+                continue;
+            }
+
+            double secSum = 0.0;
+            for (int i = 0; i < n; i++) secSum += secEnv[sStart + i];
+            double secMean = secSum / n;
+
+            double secVar = 0.0;
+            double dot = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double rs = refSlice[i] - refMean;
+                double ss = secEnv[sStart + i] - secMean;
+                secVar += ss * ss;
+                dot += rs * ss;
+            }
+
+            double denom = Math.Sqrt(refVar * secVar);
+            if (denom > 1e-9)
+            {
+                double ncc = dot / denom;
+                if (ncc > bestNcc)
+                {
+                    bestNcc = ncc;
+                }
+            }
+        }
+
+        return bestNcc;
+    }
+
+    internal static double FindQuietestPauseInRange(short[]? pcm8k, double startSec, double endSec, double expandTailSec = 8.0)
     {
         double mid = (startSec + endSec) * 0.5;
         if (pcm8k is null || pcm8k.Length == 0 || endSec <= startSec + 0.5)
@@ -1171,9 +1356,9 @@ public sealed class AutoSyncAnalyzer
             return mid;
         }
 
-        // Scan 200ms windows inside [startSec, endSec + 10s] to snap cut onto a commercial silence/pause
+        // Scan 200ms windows inside [startSec, endSec + expandTailSec] to snap cut onto a commercial silence/pause
         double scanStart = Math.Max(0.0, startSec);
-        double scanEnd = Math.Min(pcm8k.Length / (double)AnalysisSampleRate, endSec + 8.0);
+        double scanEnd = Math.Min(pcm8k.Length / (double)AnalysisSampleRate, endSec + expandTailSec);
         const int winSamples = AnalysisSampleRate / 5; // 200 ms
 
         int s0 = (int)(scanStart * AnalysisSampleRate);

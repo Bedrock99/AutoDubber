@@ -12,6 +12,7 @@ using AutoDubber.Core.Serialization;
 using AutoDubber.Core.Sync;
 using AutoDubber.Core.Tools;
 using AutoDubber.Desktop.Player;
+using AutoDubber.Desktop.Views;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -119,6 +120,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     [ObservableProperty]
     private double _timelineValue;
+
+    [ObservableProperty]
+    private IReadOnlyList<DelayTimelineBarSegment> _timelineDelaySegments = [];
 
     [ObservableProperty]
     private string _currentTimeText = "00:00:00";
@@ -328,10 +332,26 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
     }
 
+    private AdditionalSourceViewModel? _subscribedAdditionalSource;
+
+    partial void OnTimelineMaximumChanged(double value) => RefreshTimelineDelaySegments();
+
     partial void OnSelectedAdditionalSourceChanged(AdditionalSourceViewModel? value)
     {
+        if (_subscribedAdditionalSource is not null)
+        {
+            _subscribedAdditionalSource.SegmentsVisualChanged -= RefreshTimelineDelaySegments;
+        }
+
+        _subscribedAdditionalSource = value;
         HasSelectedAdditionalSource = value is not null;
         _secondaryWaveformCache = null;
+        if (value is not null)
+        {
+            value.SegmentsVisualChanged += RefreshTimelineDelaySegments;
+        }
+
+        RefreshTimelineDelaySegments();
         if (value is null) return;
 
         if (ShowWaveform)
@@ -343,6 +363,38 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         {
             RequestDebouncedPreviewReload();
         }
+    }
+
+    private void RefreshTimelineDelaySegments()
+    {
+        AdditionalSourceViewModel? src = SelectedAdditionalSource;
+        double durationSec = TimelineMaximum;
+        if (src is null || src.Segments.Count == 0 || durationSec <= 0.0 || !double.IsFinite(durationSec))
+        {
+            TimelineDelaySegments = [];
+            return;
+        }
+
+        var items = new List<DelayTimelineBarSegment>(src.Segments.Count);
+        for (int i = 0; i < src.Segments.Count; i++)
+        {
+            SyncSegmentItemViewModel seg = src.Segments[i];
+            double startSec = Math.Clamp(seg.MasterStartMs / 1000.0, 0.0, durationSec);
+            double endSec = seg.MasterEndMs is { } endMs && endMs > seg.MasterStartMs
+                ? Math.Clamp(endMs / 1000.0, startSec, durationSec)
+                : durationSec;
+            bool isSelected = ReferenceEquals(seg, src.SelectedSegment);
+            items.Add(new DelayTimelineBarSegment(
+                seg.SegmentNumber,
+                startSec,
+                endSec,
+                seg.OffsetMs,
+                seg.SegmentBrush,
+                isSelected,
+                seg.DisplayText));
+        }
+
+        TimelineDelaySegments = items;
     }
 
     partial void OnVolumePercentChanged(double value)
