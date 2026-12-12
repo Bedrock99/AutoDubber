@@ -409,4 +409,145 @@ public sealed class AutoSyncAnalyzerTests
         Assert.NotEmpty(corridors);
         Assert.Contains(corridors, c => Math.Abs(c.EstimatedOffsetMs - 120_000.0) < 2000.0);
     }
+
+    [Fact]
+    public void TryEstimateLinearDriftFromDenseMatches_RecoversMissedStretchInsteadOfStaircaseDelays()
+    {
+        // Simulate 42-minute episode scanned with stretch=1.0 when true stretch is 1.003 (~7.5s drift => ~20+ delays)
+        const double trueStretch = 1.003;
+        const double trueOffsetSec = 1.2;
+
+        var matches = new List<AnchorSyncMatch>();
+        for (double masterSec = 30.0; masterSec <= 2500.0; masterSec += 6.0)
+        {
+            double trueSrcSec = (masterSec - trueOffsetSec) / trueStretch;
+            // What ScanDenseGrid with stretch=1.0 sees: Offset(T) = (T - 1.0 * trueSrcSec) * 1000
+            double measuredAt1xMs = (masterSec - trueSrcSec) * 1000.0;
+            matches.Add(new AnchorSyncMatch(masterSec, trueSrcSec, measuredAt1xMs, 0.75, 7.2));
+        }
+
+        // Verify SegmentDenseMatches at 1.0 triggers staircase detection with many cuts
+        List<(double StartMs, double CoarseOffsetMs, List<AnchorSyncMatch> SegmentAnchors)> segments =
+            AutoSyncAnalyzer.SegmentDenseMatches(matches, null, matches[0].MeasuredOffsetMsAtAnchor);
+        Assert.True(segments.Count >= 10);
+        Assert.True(AutoSyncAnalyzer.HasMonotonicDriftStaircase(segments));
+
+        (bool detected, double correctedStretch, double correctedOffsetMs, double inlierRatio, _) =
+            AutoSyncAnalyzer.TryEstimateLinearDriftFromDenseMatches(
+                matches,
+                currentStretch: 1.0,
+                relaxedForStaircase: true);
+
+        Assert.True(detected);
+        Assert.InRange(correctedStretch, trueStretch - 0.0002, trueStretch + 0.0002);
+        Assert.InRange(correctedOffsetMs, (trueOffsetSec * 1000.0) - 50.0, (trueOffsetSec * 1000.0) + 50.0);
+        Assert.True(inlierRatio >= 0.95);
+    }
+
+    [Fact]
+    public void TryEstimateLinearDriftFromDenseMatches_DoesNotAlterStretchOnGenuineCommercialCuts()
+    {
+        // Simulate 40-minute episode at true stretch=1.0 with 2 real abrupt commercial cuts (plateaus)
+        var matches = new List<AnchorSyncMatch>();
+        for (double masterSec = 30.0; masterSec <= 2400.0; masterSec += 6.0)
+        {
+            double offsetMs = masterSec switch
+            {
+                < 800.0 => 500.0,
+                < 1600.0 => 4200.0,
+                _ => -900.0
+            };
+            double srcSec = masterSec - (offsetMs / 1000.0);
+            matches.Add(new AnchorSyncMatch(masterSec, srcSec, offsetMs, 0.78, 8.0));
+        }
+
+        List<(double StartMs, double CoarseOffsetMs, List<AnchorSyncMatch> SegmentAnchors)> segments =
+            AutoSyncAnalyzer.SegmentDenseMatches(matches, null, 500.0);
+        Assert.Equal(3, segments.Count);
+        Assert.False(AutoSyncAnalyzer.HasMonotonicDriftStaircase(segments));
+
+        (bool detected, _, _, _, _) =
+            AutoSyncAnalyzer.TryEstimateLinearDriftFromDenseMatches(matches, currentStretch: 1.0);
+        Assert.False(detected);
+    }
+
+    [Fact]
+    public void TryEstimateLinearDriftFromDenseMatches_RecoversStretchEvenWithMidEpisodeCut()
+    {
+        // 40-minute episode with PAL->NTSC stretch AND a 50/50 split commercial cut (+6s in second half), scanned at 1.0
+        double trueStretch = SyncMath.Pal25ToNtsc23976Factor;
+        var matches = new List<AnchorSyncMatch>();
+
+        for (double masterSec = 700.0; masterSec <= 1850.0; masterSec += 6.0)
+        {
+            double trueOffsetSec = masterSec < 1275.0 ? 2.0 : 8.0;
+            double trueSrcSec = (masterSec - trueOffsetSec) / trueStretch;
+            double measuredAt1xMs = (masterSec - trueSrcSec) * 1000.0;
+            matches.Add(new AnchorSyncMatch(masterSec, trueSrcSec, measuredAt1xMs, 0.72, 7.0));
+        }
+
+        (bool detected, double correctedStretch, _, _, _) =
+            AutoSyncAnalyzer.TryEstimateLinearDriftFromDenseMatches(matches, currentStretch: 1.0, relaxedForStaircase: true);
+
+        Assert.True(detected);
+        Assert.Equal(trueStretch, correctedStretch, precision: 4);
+    }
+
+    [Fact]
+    public void GetVideoFpsStretchHint_AndPreferredStretch_KeepsFpsFactorOverMarginalTie()
+    {
+        var trackVideoNtsc = new MediaTrack(
+            0, 0, MediaTrackType.Video, "h264", null, null, null, null, 1920, 1080, "24000/1001", 24000.0 / 1001.0,
+            null, null, null, null, null, new TrackDisposition());
+        var trackVideoPal = trackVideoNtsc with { FrameRateRaw = "25/1", FrameRate = 25.0 };
+
+        var primary = new MediaSource(
+            Guid.NewGuid(), "master.mkv", true, "matroska", TimeSpan.FromMinutes(40),
+            null, null, [trackVideoNtsc], []);
+        var additional = new MediaSource(
+            Guid.NewGuid(), "dub.mkv", false, "matroska", TimeSpan.FromMinutes(38.4),
+            null, null, [trackVideoPal], []);
+
+        double? hint = AutoSyncAnalyzer.GetVideoFpsStretchHint(primary, additional);
+        Assert.NotNull(hint);
+        Assert.Equal(SyncMath.Pal25ToNtsc23976Factor, hint.Value, precision: 6);
+
+        // When true audio actually follows PAL->NTSC, preferredStretch retains it cleanly
+        (var masters, var secondaries) = BuildSyntheticAnchorEnvelopes(
+            totalMasterDurationSec: 2700.0,
+            trueOffsetMs: 500.0,
+            trueStretch: SyncMath.Pal25ToNtsc23976Factor);
+
+        AutoSyncResult res = AutoSyncAnalyzer.EvaluateCandidatesFromEnvelopes(
+            masters,
+            secondaries,
+            [1.0, SyncMath.Pal25ToNtsc23976Factor],
+            AutoSyncAnalyzer.EnvelopeRateHz,
+            StretchMode.SpeedAndPitch,
+            consistencyToleranceMs: 250.0,
+            allowFreeSlopeOverride: false,
+            preferredStretch: hint);
+
+        Assert.Equal(SyncMath.Pal25ToNtsc23976Factor, res.RecommendedSync.StretchFactor, precision: 4);
+    }
+
+    [Fact]
+    public void MergeIndistinctRefinedSegments_DropsRedundantMicroTransitions()
+    {
+        var raw = new List<(double StartMs, double FineOffsetMs)>
+        {
+            (0.0, 1000.0),
+            (300_000.0, 1095.0),  // < 160ms diff -> drop
+            (900_000.0, 3200.0),  // real cut -> keep
+            (1_200_000.0, 3260.0) // < 160ms diff -> drop
+        };
+
+        List<(double StartMs, double FineOffsetMs)> merged =
+            AutoSyncAnalyzer.MergeIndistinctRefinedSegments(raw, minDeltaMs: 160.0);
+
+        Assert.Equal(2, merged.Count);
+        Assert.Equal(0.0, merged[0].StartMs);
+        Assert.Equal(900_000.0, merged[1].StartMs);
+        Assert.Equal(3200.0, merged[1].FineOffsetMs);
+    }
 }

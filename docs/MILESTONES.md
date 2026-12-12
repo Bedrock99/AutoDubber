@@ -149,3 +149,15 @@ Letzte Aktualisierung: **2026-11-27**
 - **Verifiziert**:
   - `dotnet build AutoDubber.slnx` mit `0` Warnungen und `0` Fehlern.
   - `dotnet test AutoDubber.slnx` mit `51/51` bestandenen Tests.
+
+---
+
+## v1.1.0 — Auto-Sync Drift-Hardening & UI-Versionierung (`done`)
+- **Umgesetzt**:
+  1. **Video-FPS-Priorisierung in Pass 1** (`AutoSyncAnalyzer.GetVideoFpsStretchHint`): Unterscheiden sich die Videospuren von Haupt- und Zusatzquelle in ihrer FPS, wird der physikalische FPS-Faktor priorisiert (`1.0` oder Alternativen überschreiben ihn nur bei `> +17,6 %` höherem Konsens-Score).
+  2. **RANSAC-Drift-Erkennung & Re-Scan (`TryEstimateLinearDriftFromDenseMatches`)**: Erkennt nach `ScanDenseGrid` kontinuierliche lineare Tempo-Drifts (inkl. gleichzeitiger großer Mittelschnitte) per 2-Punkt-RANSAC + OLS-Verfeinerung, korrigiert `StretchFactor` + Start-Offset und wiederholt das dichte Raster einmalig statt 20+ kleine Delay-Sprünge zu erzeugen.
+  3. **Treppenstufen- & Mikro-Segment-Schutz (`SegmentDenseMatches`, `HasMonotonicDriftStaircase`, `MergeIndistinctRefinedSegments`)**: Schnitte verlangen mindestens `3` bestätigte Anker; monotone Treppenstufen triggern den Drift-Re-Scan bzw. erhöhen bei unregelmäßigem Jitter die Schnitt-Schwelle auf `450 ms` (mit Warnhinweis); nach der 500-Hz-Verfeinerung werden Übergänge `< 160 ms` zusammengeführt.
+  4. **Versionierung & Fenstertitel**: App-Version auf **`1.1.0`** erhöht (`AutoDubber.Desktop.csproj`), dynamischer Fenstertitel **`AutoDubber - v<Version>`** (`MainWindowViewModel`), `README.md` & `docs/` aktualisiert.
+- **Verifiziert**:
+  - `dotnet build AutoDubber.slnx -c Release` mit `0` Warnungen und `0` Fehlern.
+  - `dotnet test AutoDubber.slnx` mit `56/56` bestandenen Tests.

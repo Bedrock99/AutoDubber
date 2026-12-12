@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 using Avalonia.Threading;
 using AutoDubber.Core.Batch;
@@ -185,14 +186,35 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [ObservableProperty]
     private string? _currentProjectPath;
 
+    private static readonly string AppVersionString = ResolveAppVersion();
+
+    private static string BaseWindowTitle => $"AutoDubber - v{AppVersionString}";
+
     [ObservableProperty]
-    private string _windowTitle = "AutoDubber";
+    private string _windowTitle = BaseWindowTitle;
 
     partial void OnCurrentProjectPathChanged(string? value)
     {
         WindowTitle = string.IsNullOrWhiteSpace(value)
-            ? "AutoDubber"
-            : $"AutoDubber — {Path.GetFileName(value)}";
+            ? BaseWindowTitle
+            : $"{BaseWindowTitle} — {Path.GetFileName(value)}";
+    }
+
+    private static string ResolveAppVersion()
+    {
+        Assembly asm = typeof(MainWindowViewModel).Assembly;
+        string? infoVer = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(infoVer))
+        {
+            string clean = infoVer.Split('+')[0].Trim();
+            if (!string.IsNullOrEmpty(clean))
+            {
+                return clean;
+            }
+        }
+
+        Version? v = asm.GetName().Version;
+        return v is not null ? $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}" : "1.1.0";
     }
 
     partial void OnIsPlayingChanged(bool value)
