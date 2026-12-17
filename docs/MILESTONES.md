@@ -173,3 +173,17 @@ Letzte Aktualisierung: **2026-11-27**
 - **Verifiziert**:
   - `dotnet build AutoDubber.slnx -c Release` mit `0` Warnungen und `0` Fehlern.
   - `dotnet test AutoDubber.slnx` mit `59/59` bestandenen Tests.
+
+---
+
+## v1.3.0 — Schnittfassungen / Extended-Cut Global-Pfad & Video-Snapping (`done`)
+- **Umgesetzt**:
+  1. **`PreparedSearchEnvelope.FindTopMatches` (`FastFft`)**: Vorab berechnete Vollspur-FFT + thread-sichere Multi-Peak-Korrelation (Top-K Maxima über den gesamten Film parallel auf allen CPU-Kernen).
+  2. **Global-Pfad-Modus `AutoSyncPrecision.ExtendedCut` (`AutoSyncAnalyzer.ScanGlobalMonotonicPath` & `SolveGlobalMonotonicPath`)**:
+     - Neuer 4. Eintrag **`500 Hz · Schnittfassungen / Extended Cut (Global-Pfad)`** im Dropdown von Stufe 3 (`AvailableFftModes`) inkl. Erweiterung der Vollspur-Laufzeitgrenze auf **4 Stunden (`14.400 s`)**.
+     - Kombiniert 12,5-Hz-Top-5-Peaks mit monotoner Dynamic-Programming-Pfadsuche (inkl. Carry durch eingefügte/gelöschte Szenen und Unterdrückung wiederkehrender Musik-Ausreißer) sowie 25-Hz-Feinpfad (`3 s`-Schritt, `16 s`-Fenster) und 500-Hz-Segmentverfeinerung.
+  3. **Video-Schnitt-Snapping (`VideoCutSnapper`)**: Prüft erkannte Schnittgrenzen im ±5,5-s-Fenster auf Schwarzblenden (`blackdetect`) und Szenenwechsel beider Videospuren und rastet CutPoints framegenau ein.
+  4. **Version & Doku**: Auf **`1.3.0`** angehoben (`AutoDubber.Desktop.csproj`, `README.md`, `docs/`).
+- **Verifiziert**:
+  - `dotnet build AutoDubber.slnx -c Release` mit `0` Warnungen und `0` Fehlern.
+  - `dotnet test AutoDubber.slnx` mit `62/62` bestandenen Tests.

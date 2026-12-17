@@ -684,4 +684,111 @@ public sealed class AutoSyncAnalyzerTests
 
         Assert.InRange(refinedCutSec, 112.5, 113.5);
     }
+
+    [Fact]
+    public void PreparedSearchEnvelope_FindTopMatches_ReturnsMultipleDistinctGlobalPeaks()
+    {
+        var rng = new Random(123);
+        var query = new double[160];
+        var search = new double[2000];
+        for (int i = 0; i < search.Length; i++)
+        {
+            search[i] = (rng.NextDouble() - 0.5) * 0.3;
+        }
+
+        for (int i = 0; i < query.Length; i++)
+        {
+            double v = (rng.NextDouble() - 0.5) * 2.5;
+            query[i] = v;
+            search[300 + i] = v;
+            search[1450 + i] = v * 0.85;
+        }
+
+        var prepared = new FastFft.PreparedSearchEnvelope(search, maxReferenceLength: query.Length);
+        List<(int Index, double PeakNcc, double ZScore)> peaks = prepared.FindTopMatches(
+            query,
+            maxCandidates: 4,
+            minSeparationBins: 50);
+
+        Assert.True(peaks.Count >= 2);
+        Assert.Contains(peaks, p => Math.Abs(p.Index - 300) <= 1 && p.PeakNcc > 0.90);
+        Assert.Contains(peaks, p => Math.Abs(p.Index - 1450) <= 1 && p.PeakNcc > 0.85);
+    }
+
+    [Fact]
+    public void SolveGlobalMonotonicPath_FollowsLargeExtendedCutJumpsAndRejectsBackwardsMusicDecoy()
+    {
+        var stepTimes = new List<double>();
+        var candidates = new List<IReadOnlyList<AnchorSyncMatch>>();
+
+        for (int i = 0; i < 30; i++)
+        {
+            double t = 10.0 + (i * 4.0);
+            stepTimes.Add(t);
+
+            if (i < 10)
+            {
+                // First section: offset 0 ms + recurring theme decoy far ahead (+500s) with slightly higher single-step noise at i=5
+                var list = new List<AnchorSyncMatch> { new(t, t, 0.0, 0.72, 6.8) };
+                if (i == 5)
+                {
+                    list.Add(new AnchorSyncMatch(t, t + 900.0, -900_000.0, 0.85, 8.2));
+                }
+                candidates.Add(list);
+            }
+            else if (i < 14)
+            {
+                // Master has a 16-second Extended Cut deleted scene (no true match in Additional)
+                candidates.Add([new AnchorSyncMatch(t, 2000.0, t - 2000.0, 0.10, 1.5)]);
+            }
+            else if (i < 22)
+            {
+                // After deleted scene in Master, Additional resumes cleanly at offset +16,000 ms
+                candidates.Add([new AnchorSyncMatch(t, t - 16.0, 16_000.0, 0.74, 7.0)]);
+            }
+            else
+            {
+                // Followed by a 10-minute cut removed from Master => Additional jumps forward (-600,000 ms)
+                candidates.Add([new AnchorSyncMatch(t, t + 600.0, -600_000.0, 0.76, 7.4)]);
+            }
+        }
+
+        List<(double MasterSec, double OffsetMs)> path =
+            AutoSyncAnalyzer.SolveGlobalMonotonicPath(stepTimes, candidates);
+
+        Assert.Equal(30, path.Count);
+        Assert.Equal(0.0, path[5].OffsetMs); // Ignored stray decoy jump at step 5
+        Assert.Equal(16_000.0, path[16].OffsetMs); // Handled Extended Master deleted scene cleanly
+        Assert.Equal(-600_000.0, path[26].OffsetMs); // Tracked huge -10 min cut cleanly
+    }
+
+    [Fact]
+    public void VideoCutSnapper_ParseTransitionsAndSelectBestCut_SnapsToConfirmedBlackFadeOrScene()
+    {
+        const string sampleStderr = """
+            [Parsed_blackdetect_0 @ 00000180b1877340] black_start:5.672 black_end:6.882 black_duration:1.21
+            [Parsed_showinfo_2 @ 00000180b174eec0] n: 0 pts: 5672 pts_time:5.672 duration: 42
+            [Parsed_showinfo_2 @ 00000180b174eec0] n: 1 pts: 8400 pts_time:8.400 duration: 42
+            """;
+
+        VideoTransitionWindow masterWin = VideoCutSnapper.ParseTransitionsFromFfmpegOutput(sampleStderr, windowOffsetSec: 125.0);
+        Assert.Single(masterWin.BlackFades);
+        Assert.InRange(masterWin.BlackFades[0].StartSec, 130.67, 130.68);
+        Assert.InRange(masterWin.BlackFades[0].EndSec, 131.88, 131.89);
+        Assert.Equal(2, masterWin.SceneCutsSec.Count);
+
+        // Secondary has matching black fade near (131.2 - (-13.0)) = 144.2s
+        var secWin = new VideoTransitionWindow([new VideoBlackFade(143.5, 144.8)], [143.5]);
+        double snapped = VideoCutSnapper.SelectBestVideoCutTime(
+            audioCutSec: 132.5,
+            oldOffsetMs: -13_000.0,
+            newOffsetMs: -17_600.0,
+            stretch: 1.0,
+            masterTransitions: masterWin,
+            secondaryBeforeTransitions: secWin,
+            secondaryAfterTransitions: null,
+            fullMasterPcm: null);
+
+        Assert.InRange(snapped, 130.67, 131.90);
+    }
 }

@@ -189,4 +189,143 @@ public static class FastFft
 
         return (bestIdx, subSampleIdx, bestNcc, zScore);
     }
+
+    /// <summary>
+    /// Precomputes the forward FFT and prefix energy sum of a search envelope so many query windows
+    /// can be correlated across the entire track concurrently in parallel.
+    /// </summary>
+    public sealed class PreparedSearchEnvelope
+    {
+        private readonly int _searchLen;
+        private readonly int _maxRefLen;
+        private readonly int _fftLen;
+        private readonly double[] _prefixSq;
+        private readonly Complex[] _searchFft;
+
+        public PreparedSearchEnvelope(ReadOnlySpan<double> search, int maxReferenceLength)
+        {
+            if (search.IsEmpty)
+            {
+                throw new ArgumentException("Search envelope must be non-empty.", nameof(search));
+            }
+
+            _searchLen = search.Length;
+            _maxRefLen = Math.Max(1, maxReferenceLength);
+            _fftLen = NextPowerOfTwo(_searchLen + _maxRefLen);
+
+            _prefixSq = new double[_searchLen + 1];
+            for (int i = 0; i < _searchLen; i++)
+            {
+                _prefixSq[i + 1] = _prefixSq[i] + (search[i] * search[i]);
+            }
+
+            _searchFft = new Complex[_fftLen];
+            for (int i = 0; i < _searchLen; i++)
+            {
+                _searchFft[i] = new Complex(search[i], 0.0);
+            }
+
+            Transform(_searchFft, inverse: false);
+        }
+
+        public List<(int Index, double PeakNcc, double ZScore)> FindTopMatches(
+            ReadOnlySpan<double> reference,
+            int maxCandidates = 5,
+            int minSeparationBins = 40)
+        {
+            if (reference.IsEmpty || reference.Length > _maxRefLen || _searchLen < reference.Length)
+            {
+                return [];
+            }
+
+            int m = reference.Length;
+            int validCount = _searchLen - m + 1;
+
+            double refEnergy = 0.0;
+            for (int i = 0; i < m; i++)
+            {
+                refEnergy += reference[i] * reference[i];
+            }
+
+            if (refEnergy <= 1e-12)
+            {
+                return [];
+            }
+
+            var fb = new Complex[_fftLen];
+            for (int i = 0; i < m; i++)
+            {
+                fb[i] = new Complex(reference[i], 0.0);
+            }
+
+            Transform(fb, inverse: false);
+
+            var product = new Complex[_fftLen];
+            for (int i = 0; i < _fftLen; i++)
+            {
+                product[i] = _searchFft[i] * Complex.Conjugate(fb[i]);
+            }
+
+            Transform(product, inverse: true);
+
+            var nccValues = new double[validCount];
+            double sum = 0.0;
+            double sumSq = 0.0;
+
+            for (int k = 0; k < validCount; k++)
+            {
+                double winEnergy = _prefixSq[k + m] - _prefixSq[k];
+                double denom = Math.Sqrt(refEnergy * Math.Max(winEnergy, 1e-12));
+                double ncc = denom > 1e-12 ? product[k].Real / denom : 0.0;
+                nccValues[k] = ncc;
+                sum += ncc;
+                sumSq += ncc * ncc;
+            }
+
+            double mean = sum / validCount;
+            double variance = Math.Max(0.0, (sumSq / validCount) - (mean * mean));
+            double std = Math.Sqrt(variance);
+            if (std <= 1e-9)
+            {
+                return [];
+            }
+
+            // Pick top local maxima separated by at least minSeparationBins
+            var candidates = new List<(int Index, double Ncc)>(Math.Min(64, validCount));
+            for (int k = 0; k < validCount; k++)
+            {
+                double v = nccValues[k];
+                if (v <= mean + (2.0 * std) || v < 0.14)
+                {
+                    continue;
+                }
+
+                bool isPeak = (k == 0 || v >= nccValues[k - 1]) &&
+                              (k == validCount - 1 || v >= nccValues[k + 1]);
+                if (isPeak)
+                {
+                    candidates.Add((k, v));
+                }
+            }
+
+            candidates.Sort((a, b) => b.Ncc.CompareTo(a.Ncc));
+
+            var results = new List<(int Index, double PeakNcc, double ZScore)>(maxCandidates);
+            foreach ((int idx, double ncc) in candidates)
+            {
+                if (results.Any(r => Math.Abs(r.Index - idx) < minSeparationBins))
+                {
+                    continue;
+                }
+
+                results.Add((idx, ncc, (ncc - mean) / std));
+                if (results.Count >= maxCandidates)
+                {
+                    break;
+                }
+            }
+
+            return results;
+        }
+    }
 }

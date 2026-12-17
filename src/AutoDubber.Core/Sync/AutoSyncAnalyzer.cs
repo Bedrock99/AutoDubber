@@ -23,7 +23,13 @@ public enum AutoSyncPrecision
     /// <summary>
     /// Extra-dense 3-second grid scan with wide ±120 s search corridor and 500 Hz refinement.
     /// </summary>
-    Deep
+    Deep,
+
+    /// <summary>
+    /// Global full-track dynamic-programming path search across arbitrary multi-minute cut offsets
+    /// (e.g. Extended vs. Theatrical cuts), paired with video black-fade/scene-cut snapping and 500 Hz refinement.
+    /// </summary>
+    ExtendedCut
 }
 
 public enum VocalSuppressionMode
@@ -159,7 +165,9 @@ public sealed class AutoSyncAnalyzer
             : null;
 
         AutoSyncResult result;
-        if (options.Precision is AutoSyncPrecision.Ultra or AutoSyncPrecision.Deep && masterDurationSec >= 60.0 && masterDurationSec <= 5400.0)
+        if (options.Precision is AutoSyncPrecision.Ultra or AutoSyncPrecision.Deep or AutoSyncPrecision.ExtendedCut &&
+            masterDurationSec >= 60.0 &&
+            masterDurationSec <= 14400.0)
         {
             result = await AnalyzeUltraFullTrackAsync(
                 primarySource,
@@ -490,45 +498,26 @@ public sealed class AutoSyncAnalyzer
         double stretch = winningCoarse.RecommendedSync.StretchFactor;
         double baseCoarseOffsetMs = winningCoarse.RecommendedSync.OffsetMs;
 
-        // Pass 2: Dense grid scan across entire episode (Ultra: 6s step / ±45s; Deep: 3s step / ±120s)
+        // Pass 2: Dense grid scan across entire episode (Ultra: 6s/±45s, Deep: 3s/±120s, ExtendedCut: Global DP path)
+        bool isExtendedCut = options.Precision == AutoSyncPrecision.ExtendedCut;
         double gridStepSec = options.Precision == AutoSyncPrecision.Deep ? 3.0 : 6.0;
         double corridorHalfSec = options.Precision == AutoSyncPrecision.Deep ? 120.0 : 45.0;
-        statusProgress?.Report($"Extrem-Präzise: Scanne {gridStepSec:0}-Sekunden-Raster & lokalisiere Schnitte…");
+        statusProgress?.Report(isExtendedCut
+            ? "Schnittfassungen: Berechne globale Ähnlichkeitsmatrix & monotonen Pfad…"
+            : $"Extrem-Präzise: Scanne {gridStepSec:0}-Sekunden-Raster & lokalisiere Schnitte…");
         double[] rawGridSecEnv = useLowpass ? secondaryLow25 : secondaryFull25;
         double[] mGridEnv = useLowpass ? masterLow25 : masterFull25;
         double[] sScaledEnv = ResampleEnvelope(rawGridSecEnv, stretch);
 
-        List<AnchorSyncMatch> denseMatches = ScanDenseGrid(
-            mGridEnv,
-            sScaledEnv,
-            masterDurationSec,
-            stretch,
-            baseCoarseOffsetMs,
-            gridStepSec: gridStepSec,
-            windowSec: 20.0,
-            corridorHalfSec: corridorHalfSec,
-            whisperResult?.Corridors,
-            cancellationToken);
-
-        List<(double StartMs, double CoarseOffsetMs, List<AnchorSyncMatch> SegmentAnchors)> segments =
-            SegmentDenseMatches(denseMatches, fullMasterPcm, baseCoarseOffsetMs, masterEnv25: mGridEnv, secondaryScaled25: sScaledEnv);
-
-        // Fix 1 & 4: Detect linear stretch drift hidden as many small cuts or missed in Pass 1
-        bool driftReScanned = false;
-        (bool driftDetected, double correctedStretch, double correctedOffsetMs, double _, double _) =
-            TryEstimateLinearDriftFromDenseMatches(
-                denseMatches,
+        List<AnchorSyncMatch> denseMatches = isExtendedCut
+            ? ScanGlobalMonotonicPath(
+                mGridEnv,
+                sScaledEnv,
+                masterDurationSec,
                 stretch,
-                relaxedForStaircase: HasMonotonicDriftStaircase(segments));
-
-        if (driftDetected && Math.Abs(correctedStretch - stretch) >= 1e-5)
-        {
-            driftReScanned = true;
-            stretch = correctedStretch;
-            baseCoarseOffsetMs = correctedOffsetMs;
-            statusProgress?.Report($"Extrem-Präzise: Korrigiere linearen Drift (Stretch {stretch:0.#####}) & scanne neu…");
-            sScaledEnv = ResampleEnvelope(rawGridSecEnv, stretch);
-            denseMatches = ScanDenseGrid(
+                whisperResult?.Corridors,
+                cancellationToken)
+            : ScanDenseGrid(
                 mGridEnv,
                 sScaledEnv,
                 masterDurationSec,
@@ -539,14 +528,75 @@ public sealed class AutoSyncAnalyzer
                 corridorHalfSec: corridorHalfSec,
                 whisperResult?.Corridors,
                 cancellationToken);
+
+        if (isExtendedCut)
+        {
+            AnchorSyncMatch? initialAnchor = denseMatches.FirstOrDefault(a => a.ZScore >= 3.0 && a.NormalizedCorrelation >= 0.25)
+                ?? denseMatches.FirstOrDefault();
+            if (initialAnchor is not null)
+            {
+                baseCoarseOffsetMs = initialAnchor.MeasuredOffsetMsAtAnchor;
+            }
+        }
+
+        List<(double StartMs, double CoarseOffsetMs, List<AnchorSyncMatch> SegmentAnchors)> segments =
+            SegmentDenseMatches(denseMatches, fullMasterPcm, baseCoarseOffsetMs, masterEnv25: mGridEnv, secondaryScaled25: sScaledEnv);
+
+        // Fix 1 & 4: Detect linear stretch drift hidden as many small cuts or missed in Pass 1
+        bool driftReScanned = false;
+        (bool driftDetected, double correctedStretch, double correctedOffsetMs, double _, double _) =
+            TryEstimateLinearDriftFromDenseMatches(
+                denseMatches,
+                stretch,
+                relaxedForStaircase: !isExtendedCut && HasMonotonicDriftStaircase(segments));
+
+        if (driftDetected && Math.Abs(correctedStretch - stretch) >= 1e-5)
+        {
+            driftReScanned = true;
+            stretch = correctedStretch;
+            baseCoarseOffsetMs = correctedOffsetMs;
+            statusProgress?.Report($"Extrem-Präzise: Korrigiere linearen Drift (Stretch {stretch:0.#####}) & scanne neu…");
+            sScaledEnv = ResampleEnvelope(rawGridSecEnv, stretch);
+            denseMatches = isExtendedCut
+                ? ScanGlobalMonotonicPath(
+                    mGridEnv,
+                    sScaledEnv,
+                    masterDurationSec,
+                    stretch,
+                    whisperResult?.Corridors,
+                    cancellationToken)
+                : ScanDenseGrid(
+                    mGridEnv,
+                    sScaledEnv,
+                    masterDurationSec,
+                    stretch,
+                    baseCoarseOffsetMs,
+                    gridStepSec: gridStepSec,
+                    windowSec: 20.0,
+                    corridorHalfSec: corridorHalfSec,
+                    whisperResult?.Corridors,
+                    cancellationToken);
             segments = SegmentDenseMatches(denseMatches, fullMasterPcm, baseCoarseOffsetMs, masterEnv25: mGridEnv, secondaryScaled25: sScaledEnv);
         }
 
         string? staircaseNote = null;
-        if (HasMonotonicDriftStaircase(segments))
+        if (!isExtendedCut && HasMonotonicDriftStaircase(segments))
         {
             segments = SegmentDenseMatches(denseMatches, fullMasterPcm, baseCoarseOffsetMs, minOffsetStepMs: 450.0, masterEnv25: mGridEnv, secondaryScaled25: sScaledEnv);
             staircaseNote = "⚠ Mehrere kleine Drift-Sprünge erkannt – Schnitt-Schwelle erhöht, ggf. Stretch manuell prüfen.";
+        }
+
+        if (isExtendedCut && segments.Count > 1)
+        {
+            segments = await VideoCutSnapper.SnapSegmentBoundariesAsync(
+                _ffmpegPath,
+                primarySource,
+                additionalSource,
+                segments,
+                stretch,
+                fullMasterPcm,
+                statusProgress,
+                cancellationToken).ConfigureAwait(false);
         }
 
         // Pass 3: Refine each segment at 500 Hz (< 2 ms)
@@ -615,7 +665,7 @@ public sealed class AutoSyncAnalyzer
             CutPoints: cutPoints);
 
         double finalConfidence = winningCoarse.ConfidenceScore;
-        if (driftReScanned)
+        if (driftReScanned || isExtendedCut)
         {
             List<AnchorSyncMatch> reliableDense = denseMatches
                 .Where(a => a.ZScore >= 3.5 && a.NormalizedCorrelation >= 0.30)
@@ -715,6 +765,312 @@ public sealed class AutoSyncAnalyzer
         }
 
         return matches;
+    }
+
+    internal static List<AnchorSyncMatch> ScanGlobalMonotonicPath(
+        double[] masterEnv25,
+        double[] secondaryScaled25,
+        double masterDurationSec,
+        double stretch,
+        IReadOnlyList<WhisperCorridorHint>? whisperCorridors,
+        CancellationToken ct)
+    {
+        const double globalRateHz = CoarseEnvelopeRateHz * 0.5; // 12.5 Hz (80 ms bins)
+        const double globalWindowSec = 16.0;
+        const double globalStepSec = 4.0;
+        int windowBins12 = (int)(globalWindowSec * globalRateHz);
+        int minPeakSepBins12 = (int)(6.0 * globalRateHz);
+
+        double[] master12 = DownsampleEnvelopeByTwo(masterEnv25);
+        double[] sec12 = DownsampleEnvelopeByTwo(secondaryScaled25);
+        if (master12.Length < windowBins12 || sec12.Length <= windowBins12 + 10)
+        {
+            return [];
+        }
+
+        var stepStarts = new List<double>();
+        for (double mStart = 10.0; mStart + globalWindowSec <= masterDurationSec - 15.0; mStart += globalStepSec)
+        {
+            int bin = (int)(mStart * globalRateHz);
+            if (bin + windowBins12 > master12.Length)
+            {
+                break;
+            }
+            stepStarts.Add(mStart);
+        }
+
+        if (stepStarts.Count == 0)
+        {
+            return [];
+        }
+
+        var prepared = new FastFft.PreparedSearchEnvelope(sec12, windowBins12);
+        var stepCandidates = new IReadOnlyList<AnchorSyncMatch>[stepStarts.Count];
+
+        Parallel.For(
+            0,
+            stepStarts.Count,
+            new ParallelOptions { CancellationToken = ct },
+            idx =>
+            {
+                double mStart = stepStarts[idx];
+                int mBin = (int)(mStart * globalRateHz);
+                List<(int Index, double PeakNcc, double ZScore)> peaks = prepared.FindTopMatches(
+                    master12.AsSpan(mBin, windowBins12),
+                    maxCandidates: 5,
+                    minSeparationBins: minPeakSepBins12);
+
+                var anchors = new List<AnchorSyncMatch>(peaks.Count);
+                foreach ((int secBin, double ncc, double z) in peaks)
+                {
+                    double matchedScaledSec = secBin / globalRateHz;
+                    double matchedSrcSec = matchedScaledSec / stretch;
+                    double offsetMs = (mStart - matchedScaledSec) * 1000.0;
+
+                    double zBoosted = z;
+                    if (whisperCorridors is { Count: > 0 } &&
+                        whisperCorridors.Any(c =>
+                            mStart >= c.MasterStartSec - 15.0 &&
+                            mStart <= c.MasterEndSec + 15.0 &&
+                            Math.Abs(offsetMs - c.EstimatedOffsetMs) <= 8_000.0))
+                    {
+                        zBoosted += 1.2;
+                    }
+
+                    anchors.Add(new AnchorSyncMatch(mStart, matchedSrcSec, offsetMs, ncc, zBoosted));
+                }
+
+                stepCandidates[idx] = anchors;
+            });
+
+        List<(double MasterSec, double OffsetMs)> guidingPath = SolveGlobalMonotonicPath(
+            stepStarts,
+            stepCandidates);
+
+        if (guidingPath.Count == 0)
+        {
+            return [];
+        }
+
+        // Local 25 Hz corridor pass along the recovered global path (3s dense step, 16s window, ±10s corridor)
+        const double fineGridStepSec = 3.0;
+        const double fineWindowSec = 16.0;
+        int fineWindowBins = (int)(fineWindowSec * CoarseEnvelopeRateHz);
+        int fineCorridorHalfBins = (int)(10.0 * CoarseEnvelopeRateHz);
+
+        var denseMatches = new List<AnchorSyncMatch>();
+        int pathCursor = 0;
+
+        for (double mStart = 10.0; mStart + fineWindowSec <= masterDurationSec - 15.0; mStart += fineGridStepSec)
+        {
+            ct.ThrowIfCancellationRequested();
+            int mBinStart = (int)(mStart * CoarseEnvelopeRateHz);
+            if (mBinStart + fineWindowBins >= masterEnv25.Length)
+            {
+                break;
+            }
+
+            while (pathCursor + 1 < guidingPath.Count &&
+                   Math.Abs(guidingPath[pathCursor + 1].MasterSec - mStart) <= Math.Abs(guidingPath[pathCursor].MasterSec - mStart))
+            {
+                pathCursor++;
+            }
+
+            double guideOffsetMs = guidingPath[pathCursor].OffsetMs;
+            ReadOnlySpan<double> refSlice = masterEnv25.AsSpan(mBinStart, fineWindowBins);
+            AnchorSyncMatch? match = EvaluateCorridorSlice(
+                refSlice,
+                secondaryScaled25,
+                mStart,
+                fineWindowBins,
+                fineCorridorHalfBins,
+                stretch,
+                guideOffsetMs);
+
+            if (match is not null)
+            {
+                denseMatches.Add(match);
+            }
+        }
+
+        return denseMatches;
+    }
+
+    private sealed record DpPathNode(
+        double OffsetMs,
+        double LastMatchedSrcSec,
+        double TotalScore,
+        int PrevIndex,
+        bool HasAnchor);
+
+    internal static List<(double MasterSec, double OffsetMs)> SolveGlobalMonotonicPath(
+        IReadOnlyList<double> stepTimesSec,
+        IReadOnlyList<IReadOnlyList<AnchorSyncMatch>> stepCandidates)
+    {
+        if (stepTimesSec.Count == 0 || stepTimesSec.Count != stepCandidates.Count)
+        {
+            return [];
+        }
+
+        int n = stepTimesSec.Count;
+        var dpLayers = new List<DpPathNode>[n];
+
+        // Step 0: always keep an explicit unanchored start-fresh option so noisy intros never lock a false baseline
+        var firstLayer = new List<DpPathNode>
+        {
+            new(0.0, 0.0, 0.0, -1, HasAnchor: false)
+        };
+        foreach (AnchorSyncMatch c in stepCandidates[0])
+        {
+            if (c.ZScore >= 2.3 && c.NormalizedCorrelation >= 0.18)
+            {
+                double reward = Math.Min(12.0, c.ZScore) * (0.4 + c.NormalizedCorrelation);
+                firstLayer.Add(new DpPathNode(c.MeasuredOffsetMsAtAnchor, c.MatchedSourceTimeSeconds, reward, -1, HasAnchor: true));
+            }
+        }
+        dpLayers[0] = firstLayer;
+
+        const double plateauToleranceMs = 300.0;
+        const double cutPenaltyBase = 7.5;
+
+        for (int i = 1; i < n; i++)
+        {
+            List<DpPathNode> prevLayer = dpLayers[i - 1];
+            var currLayer = new List<DpPathNode>(32);
+
+            // Preserve the unanchored "start fresh later" node across steps
+            int prevUnanchoredIdx = prevLayer.FindIndex(x => !x.HasAnchor);
+            if (prevUnanchoredIdx >= 0)
+            {
+                DpPathNode un = prevLayer[prevUnanchoredIdx];
+                currLayer.Add(new DpPathNode(0.0, 0.0, un.TotalScore - 0.25, prevUnanchoredIdx, HasAnchor: false));
+            }
+
+            foreach (AnchorSyncMatch c in stepCandidates[i])
+            {
+                if (c.ZScore < 2.3 || c.NormalizedCorrelation < 0.18)
+                {
+                    continue;
+                }
+
+                double reward = Math.Min(12.0, c.ZScore) * (0.4 + c.NormalizedCorrelation);
+                double bestTotal = double.NegativeInfinity;
+                int bestPrev = 0;
+
+                for (int p = 0; p < prevLayer.Count; p++)
+                {
+                    DpPathNode prev = prevLayer[p];
+                    double penalty = 0.0;
+                    if (prev.HasAnchor)
+                    {
+                        double absDeltaMs = Math.Abs(c.MeasuredOffsetMsAtAnchor - prev.OffsetMs);
+                        if (absDeltaMs > plateauToleranceMs)
+                        {
+                            double srcAdvance = c.MatchedSourceTimeSeconds - prev.LastMatchedSrcSec;
+                            penalty = srcAdvance >= -1.5
+                                ? cutPenaltyBase + Math.Min(1.5, absDeltaMs / 200_000.0)
+                                : 24.0 + Math.Min(20.0, Math.Abs(srcAdvance) * 0.5);
+                        }
+                    }
+
+                    double candidateTotal = prev.TotalScore + reward - penalty;
+                    if (candidateTotal > bestTotal)
+                    {
+                        bestTotal = candidateTotal;
+                        bestPrev = p;
+                    }
+                }
+
+                currLayer.Add(new DpPathNode(c.MeasuredOffsetMsAtAnchor, c.MatchedSourceTimeSeconds, bestTotal, bestPrev, HasAnchor: true));
+            }
+
+            // Allow established plateaus to carry silently across quiet or deleted scenes
+            for (int p = 0; p < prevLayer.Count; p++)
+            {
+                DpPathNode prev = prevLayer[p];
+                if (!prev.HasAnchor ||
+                    currLayer.Any(nNode => nNode.HasAnchor && Math.Abs(nNode.OffsetMs - prev.OffsetMs) <= plateauToleranceMs))
+                {
+                    continue;
+                }
+
+                double carryScore = prev.TotalScore - 0.8;
+                currLayer.Add(new DpPathNode(prev.OffsetMs, prev.LastMatchedSrcSec, carryScore, p, HasAnchor: true));
+            }
+
+            if (currLayer.Count == 0)
+            {
+                currLayer.Add(new DpPathNode(prevLayer[0].OffsetMs, prevLayer[0].LastMatchedSrcSec, prevLayer[0].TotalScore, 0, prevLayer[0].HasAnchor));
+            }
+
+            // Keep top distinct states bounded while always preserving the unanchored start-fresh path
+            currLayer.Sort((a, b) => b.TotalScore.CompareTo(a.TotalScore));
+            var pruned = new List<DpPathNode>(64);
+            DpPathNode? unanchoredCurr = currLayer.FirstOrDefault(x => !x.HasAnchor);
+            if (unanchoredCurr is not null)
+            {
+                pruned.Add(unanchoredCurr);
+            }
+
+            foreach (DpPathNode node in currLayer)
+            {
+                if (pruned.Count >= 64) break;
+                if (!node.HasAnchor) continue;
+                if (!pruned.Any(x => x.HasAnchor && Math.Abs(x.OffsetMs - node.OffsetMs) <= plateauToleranceMs))
+                {
+                    pruned.Add(node);
+                }
+            }
+
+            dpLayers[i] = pruned;
+        }
+
+        // Backtrack from highest-scoring final node
+        int bestFinalIdx = 0;
+        for (int p = 1; p < dpLayers[n - 1].Count; p++)
+        {
+            if (dpLayers[n - 1][p].TotalScore > dpLayers[n - 1][bestFinalIdx].TotalScore)
+            {
+                bestFinalIdx = p;
+            }
+        }
+
+        var rawBacktrack = new DpPathNode[n];
+        int traceIdx = bestFinalIdx;
+        for (int i = n - 1; i >= 0; i--)
+        {
+            DpPathNode node = dpLayers[i][Math.Clamp(traceIdx, 0, dpLayers[i].Count - 1)];
+            rawBacktrack[i] = node;
+            traceIdx = node.PrevIndex;
+        }
+
+        // Fill any leading unanchored intro steps with the first locked scene's offset
+        double firstLockedOffset = rawBacktrack.FirstOrDefault(x => x.HasAnchor)?.OffsetMs ?? 0.0;
+        var path = new List<(double MasterSec, double OffsetMs)>(n);
+        for (int i = 0; i < n; i++)
+        {
+            double off = rawBacktrack[i].HasAnchor ? rawBacktrack[i].OffsetMs : firstLockedOffset;
+            path.Add((stepTimesSec[i], off));
+        }
+
+        return path;
+    }
+
+    private static double[] DownsampleEnvelopeByTwo(ReadOnlySpan<double> env25)
+    {
+        int outLen = env25.Length / 2;
+        if (outLen <= 0)
+        {
+            return [];
+        }
+
+        var res = new double[outLen];
+        for (int i = 0; i < outLen; i++)
+        {
+            res[i] = 0.5 * (env25[i * 2] + env25[(i * 2) + 1]);
+        }
+
+        return res;
     }
 
     private static AnchorSyncMatch? EvaluateCorridorSlice(

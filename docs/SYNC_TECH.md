@@ -89,14 +89,18 @@ AutoDubber vergleicht je nach Modus **20-s-Rasterfenster** (`Ultra`/`Deep`) bzw.
 
 $$\text{NCC}(k) = \frac{\sum r_i \cdot s_{i+k}}{\sqrt{E_r \cdot E_s(k)}}$$
 
-#### Die 3 wählbaren FFT-Modi
+#### Die 4 wählbaren Modi in Stufe 3
 1. **`500 Hz · 6s-Raster (empfohlen)` (`Ultra`)**:
    - **Pass 1 (Tempo)**: 16 Anker über die gesamte Folge prüfen Kandidaten-Stretchfaktoren (`1.0`, `25/23.976`, `23.976/25`, `24/23.976`, `25/24`, container-abgeleitete FPS-Verhältnisse und Längenverhältnis). Haben Haupt- und Zusatzquelle unterschiedliche Video-FPS, wird der zugehörige FPS-Faktor priorisiert, sofern `1.0` nicht deutlich besser punktet.
    - **Pass 2 (Schnitt- & Drift-Scanner)**: Scannt die gesamte Episode im **6-s-Schritt** (`20-s`-Fenster) innerhalb eines `±45 s`-Korridors sowie **aller** überlappenden, eindeutigen Whisper-Korridore aus Stufe 1 (`ScanDenseGrid` prüft jeden Korridor-Kandidaten mit > 15 s Abstand statt nur den ersten). Eine nachgeschaltete **2-Punkt-RANSAC-Gerade + OLS-Verfeinerung** prüft, ob scheinbare Schnitte tatsächlich ein linearer Tempo-Drift sind, korrigiert ggf. `StretchFactor` und wiederholt das dichte Raster einmalig.
    - **Pass 3 (`SegmentDenseMatches` + `RefineCutBoundaryAndSilence`)**: Startet beim ersten stabilen Cluster (`>= 3/4` konsistente Anker), verlangt mindestens **3 Anker** je Segment, ignoriert einzelne Ausreißer und erkennt einen echten Schnitt ab `> 200 ms` Verschiebung bei `>= 4/5` konsistenten Folge-Ankern (mit Treppenstufen-Schutz gegen gleichgerichtetes Kriechen, Bereinigung sowohl klassischer Sandwich-Blips als auch extremer Korridor-Ausreißer-Spikes `> 15 s` zwischen ungleichen Nachbarplateaus sowie Zusammenführung `< 160 ms` nach der Feinjustierung). Zur genauen Schnittplatzierung grenzt `RefineCutBoundaryAndSilence` den Übergang zunächst per **5-s-Gleitfenster in 1-s-Schritten** (`±2,5 s`) ein und rastet dann exakt dort auf das **leiseste 200-ms-Pausenfenster** ein; jedes Segment wird bei **500 Hz (2 ms Bin + Parabel-Interpolation)** feinverfeinert.
 2. **`500 Hz · 3s-Raster · ±120s (Tiefenscan)` (`Deep`)**:
    - Halbiert die Schrittweite auf **3 Sekunden** und erweitert den Korridor auf **`±120 Sekunden`** — erkennt dadurch auch sehr kurze Zwischenszenen und mittlere Versatzsprünge bis ±2 Minuten **auch ohne Whisper**.
-3. **`200 Hz · 5 Anker (Schnell)` (`Standard`)**:
+3. **`500 Hz · Schnittfassungen / Extended Cut (Global-Pfad)` (`ExtendedCut`)**:
+   - Speziell für zwei verschiedene Schnittfassungen eines Films/einer Episode (z. B. *Extended Cut vs. Kinofassung* oder vielfach geschnittene TV-/Streaming-Versionen bis 4 h Laufzeit).
+   - **Global-Pfad via DP (`ScanGlobalMonotonicPath` + `FastFft.PreparedSearchEnvelope`)**: Berechnet die Such-FFT einmal vorab auf **12,5 Hz (80 ms)**, zieht alle 4 s die Top-5 globalen Peaks über die komplette Zweitspur und verfolgt per monotoner Dynamic Programming (Viterbi) den durchgehenden Pfad über beliebige Versätze — selbst ohne Whisper. Danach verdichtet ein lokaler 25-Hz-Scan (`3 s`-Raster, `16 s`-Fenster) entlang dieses Pfades und verfeinert auf 500 Hz.
+   - **Video-Schnitt-Snapping (`VideoCutSnapper`)**: Prüft im ±5,5-s-Fenster rund um erkannte Schnitte auf Schwarzblenden (`blackdetect`) und Szenenschnitte (`select='gt(scene,0.32)'`) beider Videospuren und rastet CutPoints framegenau ein.
+4. **`200 Hz · 5 Anker (Schnell)` (`Standard`)**:
    - Läuft nur über 5 feste Anker (`10%`, `28%`, `48%`, `68%`, `86%`), ohne Schnitt-Suche (`200 Hz` / 5 ms Verfeinerung, ~3–6 s). Ideal für saubere, ungeschnittene Dateien.
 
 ---

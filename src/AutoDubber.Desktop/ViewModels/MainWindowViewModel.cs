@@ -175,6 +175,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     [
         new(AutoSyncPrecision.Ultra, "500 Hz · 6s-Raster (empfohlen)"),
         new(AutoSyncPrecision.Deep, "500 Hz · 3s-Raster · ±120s (Tiefenscan)"),
+        new(AutoSyncPrecision.ExtendedCut, "500 Hz · Schnittfassungen / Extended Cut (Global-Pfad)"),
         new(AutoSyncPrecision.Standard, "200 Hz · 5 Anker (Schnell)")
     ];
 
@@ -680,9 +681,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         }
 
         IsAnalyzingSync = true;
-        AutoSyncResultText = SelectedFftMode.Precision == AutoSyncPrecision.Standard
-            ? "Analysiere Audio-Ankerpunkte (200 Hz FFT)…"
-            : "Extrem-Präzise FFT-Analyse läuft (kann einige Sekunden dauern)…";
+        AutoSyncResultText = SelectedFftMode.Precision switch
+        {
+            AutoSyncPrecision.Standard => "Analysiere Audio-Ankerpunkte (200 Hz FFT)…",
+            AutoSyncPrecision.ExtendedCut => "Schnittfassungen: Globale Pfad- & Videoschnitt-Analyse läuft…",
+            _ => "Extrem-Präzise FFT-Analyse läuft (kann einige Sekunden dauern)…"
+        };
         StatusText = "Auto-Sync läuft…";
 
         try
