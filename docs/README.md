@@ -22,7 +22,7 @@
 
 ## Aktueller Stand (Snapshot)
 
-- **Aktuelle Phase**: **M7 abgeschlossen** (Batch-Workflow & Export-Queue: Serien-/Unterordner- & Zwei-Ordner-Episode-Matcher inkl. Vorlagen-Spurregeln vom Einzel-Editor, sequentielle Auto-Sync- & MKV-Export-Queue mit Preview-Sync-Modus, `In Editor laden` Round-Trip sowie Tab-Umschaltung `Einzel-Editor` / `Batch & Queue`; baut auf dem 3-stufigen C#-KI-/FFT-Auto-Sync, Original-Audio-Fallback, `libmpv` Direct3D11-Fix, 30-Hz-Wellenform & Single-EXE-Packaging aus M6 auf).
+- **Aktuelle Phase**: **v1.4.0 / M7 abgeschlossen** (Dual-Video-Vergleich in der Live-Vorschau — *Nebeneinander*, *Übereinander*, *Aufeinander mit Maus-Trennlinie* —, A/B-Stereo-Compare im Audio-Dropdown, farbige Delay-Segment-Leiste mit aktivem Live-Rahmen sowie Batch-Workflow & Export-Queue aus M7 und 3-stufiger C#-KI-/FFT-Auto-Sync aus M6/`v1.3.0`).
 - **Alle geplanten Meilensteine (M0–M7)**: **`done`**
 - **Verifizierte Umgebung**:
   - `.NET SDK`: `10.0.401`

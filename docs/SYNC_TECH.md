@@ -123,5 +123,6 @@ Sowohl die Live-Vorschau (`PreviewStreamSession` → HTTP-Matroska-Pipe → `lib
 ## 4. Begleitende Funktionen
 
 - **Mitlaufende 30-Hz-Wellenform (`AudioWaveformExtractor`)**: Extrahiert einmalig einen 100-Hz-Peak-Cache (`±45 s` Puffer mit asynchronem Background-Prefetch) und mappt Ausschnitte (10 s bis 2 min Zoom) stückweise inklusive aller `CutPoints` und gelber Schnittmarker.
+- **Dual-Video-Vergleich & aktive Delay-Leiste**: Für die Live-Vorschau rendert `MediaPipelineCompiler` das gewählte Zusatzvideo optional per `hstack` (*Nebeneinander*) oder `vstack` (*Übereinander* bzw. *Aufeinander* über den `libmpv` GLSL-Wipe-Shader `vertical_wipe_v2.glsl` mit Maus-Trennlinie) 1:1 synchron zu Offset, Stretch, Schnitten und Lücken; `DelaySegmentsTrackBarView` markiert unter der Trackbar alle Abschnitte farbig und umrandet das aktuell wiedergegebene Segment in Weiß.
 - **Text-Untertitel (`SubtitleTimeTransformer`)**: SRT und ASS/SSA werden für jedes `SyncSegment` stückweise exakt in C# umgerechnet (`ToMasterTime`), bevor FFmpeg muxt.
 - **Lokaler Modell-Cache**: Sämtliche geladenen KI-Modelle liegen unter `%LOCALAPPDATA%\AutoDubber\models` und werden zwischen allen Starts wiederverwendet, sodass die ausgelieferte Single-`.exe` klein bleibt.

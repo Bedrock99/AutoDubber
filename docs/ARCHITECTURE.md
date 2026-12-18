@@ -107,13 +107,13 @@ AutoDubber.slnx
 │   │   ├── Serialization/ProjectSerializer.cs # Projekt-Speichern/Laden (.autodubber.json)
 │   │   ├── Batch/                     # EpisodeMatcher (Serien-/Zwei-Ordner-Matching & Vorlagen-Regeln), SceneReleaseNamer (Szene-MKV-Benennung), BatchQueueRunner, BatchModels
 │   │   ├── Subtitles/SubtitleTimeTransformer.cs # SRT & ASS/SSA Timecode-Transformation
-│   │   ├── Pipeline/MediaPipelineCompiler.cs    # Single Source of Truth (PipelineSpec für Preview & Export + Preview-only A/B Compare)
+│   │   ├── Pipeline/MediaPipelineCompiler.cs    # Single Source of Truth (PipelineSpec für Preview & Export + Preview-only A/B Compare & Dual-Video-Vergleich)
 │   │   └── Execution/                           # MkvExporter, SubtitlePreparationService, PreviewStreamSession, PreviewCoordinator
 │   └── AutoDubber.Desktop/           # Avalonia UI 11.3.23 (.NET 10, Win/macOS/Linux, Output: AutoDubber.exe)
 │       ├── Assets/                   # AutoDubber.ico & AutoDubber.png
-│       ├── Player/                   # LibMpvLibrary (Cross-Platform Loader), LibMpvPlayer
+│       ├── Player/                   # LibMpvLibrary (Cross-Platform Loader), LibMpvPlayer (inkl. vo=gpu-next GLSL-Wipe-Shader & Maus-Tracking)
 │       ├── ViewModels/               # MainWindowViewModel, AdditionalSourceViewModel, OutputTrackViewModel, BatchQueueViewModel
-│       ├── Views/                    # MpvVideoView (NativeControlHost), WaveformCompareView
+│       ├── Views/                    # MpvVideoView (NativeControlHost + Win32 Hover-Probing), WaveformCompareView, DelaySegmentsTrackBarView (farbige Delay-Leiste + Live-Rahmen)
 │       └── MainWindow.axaml(.cs)     # Hauptfenster (Einzel-Editor & Batch & Queue)
 └── tests/
     └── AutoDubber.Core.Tests/        # xUnit-Tests (FFprobeInspector, SyncMath, AudioWaveformExtractor, AutoSyncAnalyzer, BatchWorkflowTests, Subtitles, PipelineCompiler, MkvExporter, PreviewStreamSession, ProjectSerializer)
