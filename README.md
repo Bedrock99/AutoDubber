@@ -9,7 +9,7 @@ Plattformübergreifendes Desktop-Tool in **C# / .NET 10** (Avalonia UI + FFmpeg 
   - *Stufe 1 (Optional)*: **Whisper (`Whisper.net`, Vulkan/CPU)** für sprachübergreifende Groß-Sprünge (`> 45 s`) und automatische Sprach-Tag-Erkennung.
   - *Stufe 2 (Optional)*: **KI-Stimmenentfernung (`UVR-MDX-NET-Inst_HQ_5` via DirectML/CPU)** oder FFmpeg-Center-Cancel, um Musik & Effekte sauber zu vergleichen.
   - *Stufe 3*: **Mehrpunkt-FFT (`Standard` 200 Hz, `Ultra` 500 Hz / 6s-Raster, `Deep` 500 Hz / 3s-Raster, `ExtendedCut` Global-Pfad)** mit Video-FPS-Priorisierung, RANSAC-Drift-Korrektur, Multi-Korridor-Whisper-Scan, DP-Pfad-Tracking über beliebige Mehrminuten-Schnitte (inkl. Video-Schwarzblenden-/Szenen-Snapping) und 5s-Gleitfenster-Schnittpräzisierung.
-- **Manuelle Feinkontrolle & Vorschau-Hilfen**: Live-Wellenform (30 Hz, zoombar, inkl. Schnittmarkern), A/B-Stereo-Compare (Links = Hauptaudio, Rechts = Zusatzspur), 2-Punkt-Kalibrierung, stückweise `CutPoints`, optionales Füllen fehlender Ton-Lücken mit Original-Audio sowie `.autodubber.json`-Projektdateien (inkl. „Mit AutoDubber öffnen“-Kontextmenü).
+- **Manuelle Feinkontrolle & Vorschau-Hilfen**: Live-Wellenform (30 Hz, zoombar, inkl. Schnittmarkern), A/B-Stereo-Compare (Links = Hauptaudio, Rechts = Zusatzspur), **Dual-Video-Vergleich** in der Vorschau (*Nebeneinander*, *Übereinander* sowie *Aufeinander mit vertikaler Maus-Trennlinie* über GLSL-Shader, 1:1 synchronisiert zu Delay/Stretch/Schnitten, niemals im MKV-Export), 2-Punkt-Kalibrierung, stückweise `CutPoints`, optionales Füllen fehlender Ton-Lücken mit Original-Audio sowie `.autodubber.json`-Projektdateien (inkl. „Mit AutoDubber öffnen“-Kontextmenü).
 - **Batch & Export-Queue**: Automatische Episoden-Paarung für Serien-Unterordner, flache Ordner oder getrennte Haupt-/Zusatzordner (`EpisodeMatcher`), Übernahme von Spur-Vorlagen aus dem Einzel-Editor, sequentieller Auto-Sync & MKV-Export mit Szene-Release-Dateinamen (`SceneReleaseNamer`).
 
 ## Voraussetzungen
@@ -46,13 +46,13 @@ dotnet test
 
 ## Release-Build, Installer & Portable (Windows)
 
-Am einfachsten lokal mit installiertem **Inno Setup 6/7** über [`create_installer.bat`](./create_installer.bat) (erzeugt z. B. `dist/AutoDubber-v1.3.0-win-x64-portable.zip` + `dist/AutoDubber-v1.3.0-win-x64-setup.exe`; Inno Setup liest die Version automatisch direkt aus `AutoDubber.exe`):
+Am einfachsten lokal mit installiertem **Inno Setup 6/7** über [`create_installer.bat`](./create_installer.bat) (erzeugt z. B. `dist/AutoDubber-v1.4.0-win-x64-portable.zip` + `dist/AutoDubber-v1.4.0-win-x64-setup.exe`; Inno Setup liest die Version automatisch direkt aus `AutoDubber.exe`):
 
 ```bat
 create_installer.bat
 ```
 
-Bei jedem neuen Git-Versions-Tag (`v*`, z. B. `v1.3.0`) baut [`.github/workflows/release.yml`](./.github/workflows/release.yml) automatisch Setup-`.exe`, Portable-`.zip` & `SHA256SUMS.txt` und veröffentlicht ein GitHub Release.
+Bei jedem neuen Git-Versions-Tag (`v*`, z. B. `v1.4.0`) baut [`.github/workflows/release.yml`](./.github/workflows/release.yml) automatisch Setup-`.exe`, Portable-`.zip` & `SHA256SUMS.txt` und veröffentlicht ein GitHub Release.
 
 Manuelle Single-EXE / Cross-Platform-Builds:
 

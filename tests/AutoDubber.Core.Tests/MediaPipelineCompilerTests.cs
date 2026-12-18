@@ -288,4 +288,106 @@ public sealed class MediaPipelineCompilerTests
         Assert.Contains("atrim=start=120:end=120.75", gapSpec.FilterComplex);
         Assert.Contains("concat=n=4:v=0:a=1", gapSpec.FilterComplex);
     }
+
+    [Fact]
+    public void Compile_VideoCompareSideBySide_WithStretchCutAndGap_BuildsSyncedHstackPreviewOnly()
+    {
+        MediaSource primary = CreateMockSource(Guid.NewGuid(), "main.mkv", true, VideoTrack(0), AudioTrack(1, "eng", isDefault: true));
+        MediaSource additional = CreateMockSource(Guid.NewGuid(), "de.mkv", false, VideoTrack(0), AudioTrack(1, "ger"));
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional, new SyncSettings(
+            OffsetMs: 1500,
+            StretchFactor: 1.04,
+            CutPoints: [new SyncCutPoint(MasterStartMs: 60_000, OffsetMs: 2500)],
+            FillGapsWithPrimaryAudio: false));
+
+        var compiler = new MediaPipelineCompiler();
+        PipelineSpec spec = compiler.Compile(project, new PipelineCompileOptions(
+            WorkingDirectory: "C:/tmp/work",
+            PreviewSeekTime: TimeSpan.FromSeconds(10),
+            PreviewCompare: new PreviewCompareOptions(
+                VideoMode: PreviewVideoCompareMode.SideBySide,
+                AdditionalSourceIdForVideo: additional.Id)));
+
+        Assert.Equal(PreviewVideoCompareMode.SideBySide, spec.VideoCompareMode);
+        Assert.Null(spec.PreviewVideoAspectOverride);
+        Assert.NotNull(spec.FilterComplex);
+        Assert.Contains("hstack=inputs=2:shortest=1[vout_cmp_0]", spec.FilterComplex);
+        Assert.Contains("fps=24000/1001", spec.FilterComplex);
+        Assert.Contains("setpts=(PTS-STARTPTS)*", spec.FilterComplex);
+        Assert.Contains("color=c=#12141A", spec.FilterComplex);
+        Assert.DoesNotContain("join=inputs=2", spec.FilterComplex);
+
+        OutputStreamPlan videoOut = Assert.Single(spec.OutputStreams, s => s.SourceTrack.Type == MediaTrackType.Video);
+        Assert.Equal("[vout_cmp_0]", videoOut.MapSelector);
+
+        IReadOnlyList<string> args = spec.BuildFfmpegArguments("pipe:1", isMatroskaPipe: true);
+        Assert.Contains("libx264", args);
+        Assert.Contains("ultrafast", args);
+        Assert.Contains("yuv420p", args);
+    }
+
+    [Fact]
+    public void Compile_VideoCompareTopBottomAndOverlayWipe_WithAudioCompare_BuildsVstackAndAspectOverride()
+    {
+        MediaSource primary = CreateMockSource(Guid.NewGuid(), "main.mkv", true, VideoTrack(0), AudioTrack(1, "eng", isDefault: true));
+        MediaSource additional = CreateMockSource(Guid.NewGuid(), "de.mkv", false, VideoTrack(0), AudioTrack(1, "ger"));
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional, SyncSettings.Identity);
+
+        OutputTrackConfig priAudio = project.OutputTracks.Single(t => t.SourceId == primary.Id && t.SourceStreamIndex == 1);
+        OutputTrackConfig addAudio = project.OutputTracks.Single(t => t.SourceId == additional.Id && t.SourceStreamIndex == 1);
+
+        var compiler = new MediaPipelineCompiler();
+        PipelineSpec topBottom = compiler.Compile(project, new PipelineCompileOptions(
+            WorkingDirectory: "C:/tmp/work",
+            PreviewSeekTime: TimeSpan.Zero,
+            PreviewCompare: new PreviewCompareOptions(
+                LeftOutputTrackId: priAudio.Id,
+                RightOutputTrackId: addAudio.Id,
+                VideoMode: PreviewVideoCompareMode.TopBottom,
+                AdditionalSourceIdForVideo: additional.Id)));
+
+        Assert.Equal(PreviewVideoCompareMode.TopBottom, topBottom.VideoCompareMode);
+        Assert.Null(topBottom.PreviewVideoAspectOverride);
+        Assert.NotNull(topBottom.FilterComplex);
+        Assert.Contains("vstack=inputs=2:shortest=1[vout_cmp_0]", topBottom.FilterComplex);
+        Assert.Contains("join=inputs=2:channel_layout=stereo", topBottom.FilterComplex);
+
+        PipelineSpec wipe = compiler.Compile(project, new PipelineCompileOptions(
+            WorkingDirectory: "C:/tmp/work",
+            PreviewSeekTime: TimeSpan.Zero,
+            PreviewCompare: new PreviewCompareOptions(
+                VideoMode: PreviewVideoCompareMode.OverlayWipe,
+                AdditionalSourceIdForVideo: additional.Id)));
+
+        Assert.Equal(PreviewVideoCompareMode.OverlayWipe, wipe.VideoCompareMode);
+        Assert.NotNull(wipe.PreviewVideoAspectOverride);
+        Assert.InRange(wipe.PreviewVideoAspectOverride!.Value, 1.77, 1.79);
+        Assert.NotNull(wipe.FilterComplex);
+        Assert.Contains("vstack=inputs=2:shortest=1[vout_cmp_0]", wipe.FilterComplex);
+    }
+
+    [Fact]
+    public void Compile_VideoCompareWithoutPreviewSeek_ThrowsInvalidOperationException()
+    {
+        MediaSource primary = CreateMockSource(Guid.NewGuid(), "main.mkv", true, VideoTrack(0), AudioTrack(1, "eng", isDefault: true));
+        MediaSource additional = CreateMockSource(Guid.NewGuid(), "de.mkv", false, VideoTrack(0), AudioTrack(1, "ger"));
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional, SyncSettings.Identity);
+
+        var compiler = new MediaPipelineCompiler();
+        Assert.Throws<InvalidOperationException>(() => compiler.Compile(project, new PipelineCompileOptions(
+            WorkingDirectory: "C:/tmp/work",
+            PreviewSeekTime: null,
+            PreviewCompare: new PreviewCompareOptions(
+                VideoMode: PreviewVideoCompareMode.OverlayWipe,
+                AdditionalSourceIdForVideo: additional.Id))));
+    }
 }

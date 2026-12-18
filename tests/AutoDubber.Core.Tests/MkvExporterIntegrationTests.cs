@@ -304,4 +304,84 @@ public sealed class MkvExporterIntegrationTests
             }
         }
     }
+
+    [Fact]
+    public async Task PreviewVideoCompare_SideBySideAndWipe_WithGapStretchAndCut_ExecutesValidFfmpegOutput()
+    {
+        ToolEnvironmentInfo env = await ToolLocator.ProbeEnvironmentAsync();
+        Assert.True(env.IsReady, "ffmpeg and ffprobe must be available on PATH.");
+
+        string tempRoot = Path.Combine(Path.GetTempPath(), "AutoDubberTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+
+        try
+        {
+            string primaryPath = Path.Combine(tempRoot, "main.mkv");
+            string dubPath = Path.Combine(tempRoot, "dub.mkv");
+            string sbsOut = Path.Combine(tempRoot, "preview_sbs.mkv");
+            string wipeOut = Path.Combine(tempRoot, "preview_wipe.mkv");
+
+            await RunFfmpegAsync(env.FfmpegPath!, [
+                "-y",
+                "-f", "lavfi", "-i", "testsrc=size=320x240:rate=24:duration=4",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+                primaryPath
+            ]);
+
+            await RunFfmpegAsync(env.FfmpegPath!, [
+                "-y",
+                "-f", "lavfi", "-i", "smptebars=size=320x240:rate=25:duration=4",
+                "-f", "lavfi", "-i", "sine=frequency=660:duration=4",
+                "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+                dubPath
+            ]);
+
+            var inspector = new FFprobeInspector(env.FfprobePath);
+            MediaSource primary = await inspector.InspectAsync(primaryPath, isPrimary: true);
+            MediaSource dub = await inspector.InspectAsync(dubPath, isPrimary: false);
+
+            var project = new DubProject();
+            project.SetPrimarySource(primary);
+            project.AddAdditionalSource(dub, new SyncSettings(
+                OffsetMs: 500, // 0..0.5s slate gap
+                StretchFactor: 1.04,
+                CutPoints: [new SyncCutPoint(MasterStartMs: 2000, OffsetMs: 900)], // cut jump gap
+                FillGapsWithPrimaryAudio: false));
+
+            var compiler = new MediaPipelineCompiler();
+            PipelineSpec sbsSpec = compiler.Compile(project, new PipelineCompileOptions(
+                WorkingDirectory: tempRoot,
+                PreviewSeekTime: TimeSpan.Zero,
+                PreviewCompare: new PreviewCompareOptions(
+                    VideoMode: PreviewVideoCompareMode.SideBySide,
+                    AdditionalSourceIdForVideo: dub.Id)));
+
+            await RunFfmpegAsync(env.FfmpegPath!, ["-y", .. sbsSpec.BuildFfmpegArguments(sbsOut, isMatroskaPipe: false)]);
+            MediaSource sbsInspected = await inspector.InspectAsync(sbsOut, isPrimary: true);
+            MediaTrack sbsVideo = Assert.Single(sbsInspected.Tracks, t => t.Type == MediaTrackType.Video);
+            Assert.Equal(640, sbsVideo.Width);
+            Assert.Equal(240, sbsVideo.Height);
+
+            PipelineSpec wipeSpec = compiler.Compile(project, new PipelineCompileOptions(
+                WorkingDirectory: tempRoot,
+                PreviewSeekTime: TimeSpan.Zero,
+                PreviewCompare: new PreviewCompareOptions(
+                    VideoMode: PreviewVideoCompareMode.OverlayWipe,
+                    AdditionalSourceIdForVideo: dub.Id)));
+
+            await RunFfmpegAsync(env.FfmpegPath!, ["-y", .. wipeSpec.BuildFfmpegArguments(wipeOut, isMatroskaPipe: false)]);
+            MediaSource wipeInspected = await inspector.InspectAsync(wipeOut, isPrimary: true);
+            MediaTrack wipeVideo = Assert.Single(wipeInspected.Tracks, t => t.Type == MediaTrackType.Video);
+            Assert.Equal(320, wipeVideo.Width);
+            Assert.Equal(480, wipeVideo.Height);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
 }

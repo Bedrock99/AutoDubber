@@ -187,3 +187,20 @@ Letzte Aktualisierung: **2026-11-27**
 - **Verifiziert**:
   - `dotnet build AutoDubber.slnx -c Release` mit `0` Warnungen und `0` Fehlern.
   - `dotnet test AutoDubber.slnx` mit `62/62` bestandenen Tests.
+
+---
+
+## v1.4.0 — Dual-Video-Vergleich & Vorschau-UX (`done`)
+- **Umgesetzt**:
+  1. **Dual-Video-Vergleich in der Live-Vorschau (`PreviewVideoCompareMode`)**:
+     - Volles Dropdown **Video-Vergleich** in der Transportleiste (*Aus*, *Nebeneinander (Links / Rechts)*, *Übereinander (Oben / Unten)*, *Aufeinander (Maus-Linie)*).
+     - `MediaPipelineCompiler` synchronisiert die Videospur der gewählten Zusatzdatei 1:1 identisch zum Audio (`OffsetMs`, `StretchFactor`, `CutPoints`, dunkle `#12141A`-Frames in Vorlauf-/Schnitt-/Endlücken) über `hstack`/`vstack` (preview-only mit Export-Guard).
+     - Im Modus *Aufeinander (Maus-Linie)* blendet ein `libmpv` `//!HOOK MAIN` GLSL-Shader (`vertical_wipe_v2.glsl` über `vo=gpu-next`) mit `video-aspect-override` und 30-Hz-Maus-Hover-Tracking (`MpvVideoView` + `LibMpvPlayer`) beide Videos direkt per vertikaler Trennlinie übereinander.
+  2. **Vorschau- & Transport-Feinschliff**:
+     - **`-10s`** und **`+10s`** Seek-Buttons ergänzt; **Wellenform**-Toggle links neben die Lautstärke verschoben; **Vorschau-Audio**, **Untertitel** und **Video-Vergleich** jeweils sauber einzeilig über die volle Breite platziert.
+     - **A/B Compare (L=Haupt / R=Zusatz)** direkt als Auswahl-Eintrag in der Audio-ComboBox integriert (`PreviewTrackOption.IsAbCompareOption`).
+     - **`DelaySegmentsTrackBarView`** hebt das an der aktuellen Wiedergabeposition (`CurrentSeconds`) aktive Delay-Segment live mit einem weißen Rahmen hervor.
+  3. **Version & Doku**: Auf **`1.4.0`** angehoben (`AutoDubber.Desktop.csproj`, `README.md`, `docs/`).
+- **Verifiziert**:
+  - `dotnet build AutoDubber.slnx -c Release` mit `0` Warnungen und `0` Fehlern.
+  - `dotnet test AutoDubber.slnx` mit `66/66` bestandenen Tests (inkl. realem FFmpeg-Pipeline-Integrationstest für Side-by-Side & Overlay-Wipe).

@@ -24,6 +24,10 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     private readonly Action<Action> _dispatchToUi;
     private readonly StringBuilder _logBuffer = new();
     private readonly DispatcherTimer? _waveformScrollTimer;
+    private readonly DispatcherTimer? _wipeHoverTimer;
+    private double _currentWipeSplit = 0.5;
+    private bool _suppressCompareReload;
+    public Func<double?>? ProbeVideoHoverNormalizedX { get; set; }
 
     private DubProject _project = new();
     private LibMpvPlayer? _player;
@@ -51,6 +55,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         {
             _waveformScrollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
             _waveformScrollTimer.Tick += (_, _) => OnWaveformScrollTick();
+            _wipeHoverTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+            _wipeHoverTimer.Tick += (_, _) => OnWipeHoverTick();
         }
 
         Batch = new BatchQueueViewModel(
@@ -312,6 +318,35 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     partial void OnIsCompareModeEnabledChanged(bool value)
     {
+        if (_suppressCompareReload)
+        {
+            return;
+        }
+
+        RequestDebouncedPreviewReload(immediate: true);
+    }
+
+    public IReadOnlyList<VideoCompareModeOption> AvailableVideoCompareModes { get; } =
+    [
+        new(PreviewVideoCompareMode.None, "Aus (Nur Hauptvideo)"),
+        new(PreviewVideoCompareMode.SideBySide, "Nebeneinander (Links / Rechts)"),
+        new(PreviewVideoCompareMode.TopBottom, "Übereinander (Oben / Unten)"),
+        new(PreviewVideoCompareMode.OverlayWipe, "Aufeinander (Maus-Linie)")
+    ];
+
+    [ObservableProperty]
+    private VideoCompareModeOption _selectedVideoCompareMode = new(PreviewVideoCompareMode.None, "Aus (Nur Hauptvideo)");
+
+    private bool IsVideoWipeModeSelected => SelectedVideoCompareMode.Mode == PreviewVideoCompareMode.OverlayWipe;
+
+    partial void OnSelectedVideoCompareModeChanged(VideoCompareModeOption value)
+    {
+        UpdateWipeHoverTimerState();
+        if (value.Mode != PreviewVideoCompareMode.OverlayWipe)
+        {
+            _player?.ConfigureVideoCompareWipe(false);
+        }
+
         RequestDebouncedPreviewReload(immediate: true);
     }
 
@@ -360,7 +395,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             _ = RefreshWaveformAsync();
         }
 
-        if (IsCompareModeEnabled)
+        if (IsCompareModeEnabled || SelectedVideoCompareMode.Mode != PreviewVideoCompareMode.None)
         {
             RequestDebouncedPreviewReload();
         }
@@ -406,7 +441,24 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     partial void OnSelectedPreviewAudioChanged(PreviewTrackOption? value)
     {
         if (_suppressPlayerTrackSync || value is null) return;
+
+        if (value.IsAbCompareOption)
+        {
+            if (!IsCompareModeEnabled)
+            {
+                IsCompareModeEnabled = true;
+                return;
+            }
+
+            _player?.SetAudioTrack(value.OneBasedIndex);
+            return;
+        }
+
         _player?.SetAudioTrack(value.OneBasedIndex);
+        if (IsCompareModeEnabled)
+        {
+            IsCompareModeEnabled = false;
+        }
     }
 
     partial void OnSelectedPreviewSubtitleChanged(PreviewTrackOption? value)
@@ -450,6 +502,12 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                     ? "Live-Vorschau aktiv (Single Pipeline)"
                     : "Vorschau pausiert (Single Pipeline)";
             });
+        };
+
+        player.WipeHoverSplitChanged += normX =>
+        {
+            if (_disposed || !IsVideoWipeModeSelected) return;
+            _currentWipeSplit = Math.Clamp(normX, 0.0, 1.0);
         };
 
         _dispatchToUi(() =>
@@ -1268,42 +1326,102 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
     private PreviewCompareOptions? ResolveCompareOptions()
     {
-        if (!IsCompareModeEnabled || _project.PrimarySource is null)
+        PreviewVideoCompareMode videoMode = SelectedVideoCompareMode.Mode;
+        if ((!IsCompareModeEnabled && videoMode == PreviewVideoCompareMode.None) || _project.PrimarySource is null)
         {
             return null;
         }
-
-        OutputTrackConfig? left = _project.OutputTracks
-            .OrderBy(t => t.Order)
-            .FirstOrDefault(t =>
-                t.SourceId == _project.PrimarySource.Id &&
-                _project.ResolveTrack(t)?.Track.Type == MediaTrackType.Audio &&
-                t.IsEnabled)
-            ?? _project.OutputTracks
-                .OrderBy(t => t.Order)
-                .FirstOrDefault(t =>
-                    t.SourceId == _project.PrimarySource.Id &&
-                    _project.ResolveTrack(t)?.Track.Type == MediaTrackType.Audio);
 
         Guid? targetAdditionalId = SelectedAdditionalSource?.Id ?? _project.AdditionalSources.FirstOrDefault()?.Source.Id;
-        if (left is null || targetAdditionalId is null)
+        if (targetAdditionalId is null)
         {
             return null;
         }
 
-        OutputTrackConfig? right = _project.OutputTracks
+        Guid? leftTrackId = null;
+        Guid? rightTrackId = null;
+
+        if (IsCompareModeEnabled && ResolveAudioCompareTrackIds(targetAdditionalId) is { } audioPair)
+        {
+            leftTrackId = audioPair.LeftId;
+            rightTrackId = audioPair.RightId;
+        }
+
+        if (leftTrackId is null && rightTrackId is null && videoMode == PreviewVideoCompareMode.None)
+        {
+            return null;
+        }
+
+        return new PreviewCompareOptions(
+            leftTrackId,
+            rightTrackId,
+            videoMode,
+            videoMode == PreviewVideoCompareMode.None ? null : targetAdditionalId);
+    }
+
+    private (Guid LeftId, Guid RightId)? ResolveAudioCompareTrackIds(Guid? explicitAdditionalId = null)
+    {
+        if (_project.PrimarySource is null)
+        {
+            return null;
+        }
+
+        Guid? targetAdditionalId = explicitAdditionalId ?? SelectedAdditionalSource?.Id ?? _project.AdditionalSources.FirstOrDefault()?.Source.Id;
+        if (targetAdditionalId is null)
+        {
+            return null;
+        }
+
+        Guid? leftId = FindPreferredAudioTrackId(_project.PrimarySource.Id);
+        Guid? rightId = FindPreferredAudioTrackId(targetAdditionalId.Value);
+        return leftId is { } l && rightId is { } r ? (l, r) : null;
+    }
+
+    private Guid? FindPreferredAudioTrackId(Guid sourceId)
+    {
+        OutputTrackConfig? track = _project.OutputTracks
             .OrderBy(t => t.Order)
             .FirstOrDefault(t =>
-                t.SourceId == targetAdditionalId &&
+                t.SourceId == sourceId &&
                 _project.ResolveTrack(t)?.Track.Type == MediaTrackType.Audio &&
                 t.IsEnabled)
             ?? _project.OutputTracks
                 .OrderBy(t => t.Order)
                 .FirstOrDefault(t =>
-                    t.SourceId == targetAdditionalId &&
+                    t.SourceId == sourceId &&
                     _project.ResolveTrack(t)?.Track.Type == MediaTrackType.Audio);
+        return track?.Id;
+    }
 
-        return right is null ? null : new PreviewCompareOptions(left.Id, right.Id);
+    private void UpdateWipeHoverTimerState()
+    {
+        if (_wipeHoverTimer is null) return;
+        bool shouldRun = IsVideoWipeModeSelected && !_disposed;
+        if (shouldRun && !_wipeHoverTimer.IsEnabled)
+        {
+            _wipeHoverTimer.Start();
+        }
+        else if (!shouldRun && _wipeHoverTimer.IsEnabled)
+        {
+            _wipeHoverTimer.Stop();
+        }
+    }
+
+    private void OnWipeHoverTick()
+    {
+        if (_disposed || !IsVideoWipeModeSelected || _player is null || ProbeVideoHoverNormalizedX is null)
+        {
+            return;
+        }
+
+        double? normX = ProbeVideoHoverNormalizedX.Invoke();
+        if (normX is not double hovered)
+        {
+            return;
+        }
+
+        _currentWipeSplit = Math.Clamp(hovered, 0.0, 1.0);
+        _player.SetWipeSplitPosition(_currentWipeSplit);
     }
 
     private void UpdateWaveformTimerState()
@@ -1512,6 +1630,11 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
             if (_player is not null)
             {
+                bool wipeActive = session.Spec.VideoCompareMode == PreviewVideoCompareMode.OverlayWipe;
+                _player.ConfigureVideoCompareWipe(
+                    wipeActive,
+                    session.Spec.PreviewVideoAspectOverride,
+                    _currentWipeSplit);
                 _player.LoadUrl(session.StreamUrl, startPaused: !IsPlaying);
             }
         });
@@ -1527,7 +1650,9 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         _suppressPlayerTrackSync = true;
         try
         {
-            int? prevAudio = SelectedPreviewAudio?.OneBasedIndex;
+            bool hasPrevAudioSelection = SelectedPreviewAudio is not null;
+            bool prevAudioWasMuted = SelectedPreviewAudio is { OneBasedIndex: null, IsAbCompareOption: false };
+            int? prevAudio = SelectedPreviewAudio?.IsAbCompareOption == true ? null : SelectedPreviewAudio?.OneBasedIndex;
             int? prevSub = SelectedPreviewSubtitle?.OneBasedIndex;
 
             PreviewAudioTracks.Clear();
@@ -1538,6 +1663,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
             int audioIndex = 1;
             int subIndex = 1;
+            PreviewTrackOption? abCompareEntry = null;
 
             foreach (OutputStreamPlan plan in streams)
             {
@@ -1546,7 +1672,16 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
 
                 if (plan.SourceTrack.Type == MediaTrackType.Audio)
                 {
-                    PreviewAudioTracks.Add(new PreviewTrackOption(audioIndex, $"#{audioIndex} [{lang}] {title}"));
+                    if (IsCompareModeEnabled &&
+                        string.Equals(plan.Config.OutputTitle, "A/B Compare (L=Haupt / R=Zusatz)", StringComparison.Ordinal))
+                    {
+                        abCompareEntry = new PreviewTrackOption(audioIndex, "A/B Compare (L=Haupt / R=Zusatz)", IsAbCompareOption: true);
+                        PreviewAudioTracks.Add(abCompareEntry);
+                    }
+                    else
+                    {
+                        PreviewAudioTracks.Add(new PreviewTrackOption(audioIndex, $"#{audioIndex} [{lang}] {title}"));
+                    }
                     audioIndex++;
                 }
                 else if (plan.SourceTrack.Type == MediaTrackType.Subtitle)
@@ -1556,14 +1691,40 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
                 }
             }
 
-            if (IsCompareModeEnabled)
+            if (abCompareEntry is null && ResolveAudioCompareTrackIds() is not null)
             {
-                SelectedPreviewAudio = PreviewAudioTracks.LastOrDefault() ?? PreviewAudioTracks[0];
+                abCompareEntry = new PreviewTrackOption(null, "A/B Compare (L=Haupt / R=Zusatz)", IsAbCompareOption: true);
+                PreviewAudioTracks.Add(abCompareEntry);
+            }
+
+            if (IsCompareModeEnabled && abCompareEntry is null)
+            {
+                _suppressCompareReload = true;
+                try
+                {
+                    IsCompareModeEnabled = false;
+                }
+                finally
+                {
+                    _suppressCompareReload = false;
+                }
+            }
+
+            if (IsCompareModeEnabled && abCompareEntry is not null)
+            {
+                SelectedPreviewAudio = abCompareEntry;
+            }
+            else if (prevAudioWasMuted && hasPrevAudioSelection)
+            {
+                SelectedPreviewAudio = PreviewAudioTracks[0];
             }
             else
             {
-                SelectedPreviewAudio = PreviewAudioTracks.FirstOrDefault(x => x.OneBasedIndex == prevAudio)
-                    ?? (PreviewAudioTracks.Count > 1 ? PreviewAudioTracks[1] : PreviewAudioTracks[0]);
+                SelectedPreviewAudio = (hasPrevAudioSelection
+                        ? PreviewAudioTracks.FirstOrDefault(x => !x.IsAbCompareOption && x.OneBasedIndex == prevAudio)
+                        : null)
+                    ?? PreviewAudioTracks.FirstOrDefault(x => !x.IsAbCompareOption && x.OneBasedIndex is not null)
+                    ?? PreviewAudioTracks[0];
             }
 
             SelectedPreviewSubtitle = PreviewSubtitleTracks.FirstOrDefault(x => x.OneBasedIndex == prevSub)
@@ -1752,6 +1913,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         if (_disposed) return;
         _disposed = true;
         _waveformScrollTimer?.Stop();
+        _wipeHoverTimer?.Stop();
         Batch.CancelBatchFromHost();
         _exportCts?.Cancel();
         _waveformCts?.Cancel();
@@ -1776,6 +1938,11 @@ public sealed record VocalFilterOption(VocalSuppressionMode Mode, string Label)
 }
 
 public sealed record FftModeOption(AutoSyncPrecision Precision, string Label)
+{
+    public override string ToString() => Label;
+}
+
+public sealed record VideoCompareModeOption(PreviewVideoCompareMode Mode, string Label)
 {
     public override string ToString() => Label;
 }

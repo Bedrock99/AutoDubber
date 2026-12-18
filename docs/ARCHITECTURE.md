@@ -37,7 +37,7 @@ Um Abweichungen zwischen Live-Vorschau und fertigem Endvideo auszuschließen, ex
 1. **Identische Spurauswahl**: Nur Spuren, die im `DubProject` als *aktiv für das Endvideo* markiert sind, werden in die `PipelineSpec` aufgenommen. Dadurch sieht und hört man in `libmpv` exakt dieselben Spuren in derselben Reihenfolge.
 2. **Identischer Filtergraph**: Audio-Transformationen (Offset, Strecken/Stauchen) und Untertitel-Transformationen werden in derselben `PipelineSpec` erzeugt.
 3. **Verlustfreies Video**: Das Master-Video der Hauptdatei wird sowohl in der Vorschau als auch beim Export per `-c:v copy` (Stream-Copy) ohne Qualitätsverlust und mit minimaler CPU-Last durchgereicht.
-4. **Ausnahme (explizit markierte Preview-Helfer)**: Optionale reine Analyse-Modi wie der *A/B Stereo-Compare* (M5: Links = Haupt-Audio, Rechts = Zusatz-Audio) werden als expliziter Preview-Diagnose-Modus markiert und niemals in den MKV-Export übernommen.
+4. **Ausnahme (explizit markierte Preview-Helfer)**: Optionale reine Analyse-Modi wie der *A/B Stereo-Compare* (M5: Links = Haupt-Audio, Rechts = Zusatz-Audio) sowie der **Dual-Video-Vergleich** (`PreviewVideoCompareMode`: `SideBySide` via `hstack`, `TopBottom` & `OverlayWipe` via `vstack` + `libmpv`-GLSL-Hook-Shader mit Maus-/Slider-Trennlinie; Zusatzvideo 1:1 über Offset, Stretch, Schnitte und Dunkel-Frames synchronisiert) werden als explizite Preview-Diagnose-Modi markiert (`PreviewSeekTime == null` wirft `InvalidOperationException`) und niemals in den MKV-Export übernommen.
 
 ---
 

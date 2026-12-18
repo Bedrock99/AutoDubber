@@ -31,6 +31,7 @@ public partial class MainWindow : Window
 
         VideoView.PlayerReady += player => _viewModel.AttachPlayer(player);
         VideoView.PlayerUnavailable += msg => _viewModel.ReportPlayerUnavailable(msg);
+        _viewModel.ProbeVideoHoverNormalizedX = () => VideoView.TryGetHoveredNormalizedX(out double x) ? x : null;
 
         TimelineSlider.AddHandler(PointerPressedEvent, OnTimelinePointerPressed, RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);
         TimelineSlider.AddHandler(PointerReleasedEvent, OnTimelinePointerReleased, RoutingStrategies.Tunnel | RoutingStrategies.Bubble, handledEventsToo: true);

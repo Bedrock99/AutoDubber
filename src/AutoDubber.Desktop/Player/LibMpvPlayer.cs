@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 
 namespace AutoDubber.Desktop.Player;
 
@@ -10,12 +11,19 @@ public sealed class LibMpvPlayer : IDisposable
 {
     private const ulong TimePosUserdata = 1;
     private const ulong PauseUserdata = 2;
+    private const ulong MousePosUserdata = 3;
+    private const ulong OsdDimUserdata = 4;
 
     private readonly LibMpvLibrary _lib;
     private readonly Lock _sync = new();
     private IntPtr _mpv;
     private Thread? _eventThread;
     private volatile bool _disposed;
+    private volatile bool _wipeModeActive;
+    private double _osdWidth;
+    private double _osdMarginLeft;
+    private double _osdMarginRight;
+    private double _lastSplitSent = -1.0;
 
     public LibMpvPlayer(IntPtr windowHandle, string? explicitLibraryPath = null)
     {
@@ -51,6 +59,96 @@ public sealed class LibMpvPlayer : IDisposable
     public event Action<bool>? PauseChanged;
     public event Action? FileLoaded;
     public event Action<string?>? EndFile;
+    public event Action<double>? WipeHoverSplitChanged;
+
+    public void ConfigureVideoCompareWipe(bool enabled, double? aspectOverride = null, double splitX = 0.5)
+    {
+        if (enabled)
+        {
+            string shaderPath = EnsureVerticalWipeShaderFile();
+            _wipeModeActive = true;
+            _lastSplitSent = -1.0;
+            TrySetProperty("glsl-shaders", shaderPath);
+            SetWipeSplitPosition(splitX);
+            if (aspectOverride is > 0.1)
+            {
+                TrySetProperty("video-aspect-override", aspectOverride.Value.ToString("0.######", CultureInfo.InvariantCulture));
+            }
+        }
+        else
+        {
+            _wipeModeActive = false;
+            _lastSplitSent = -1.0;
+            TrySetProperty("glsl-shaders", string.Empty);
+            TrySetProperty("video-aspect-override", "-2");
+        }
+    }
+
+    public void SetWipeSplitPosition(double splitX)
+    {
+        double clamped = Math.Clamp(splitX, 0.0, 1.0);
+        if (!_wipeModeActive)
+        {
+            return;
+        }
+
+        if (Math.Abs(clamped - _lastSplitSent) < 0.001)
+        {
+            return;
+        }
+
+        _lastSplitSent = clamped;
+        TrySetProperty("glsl-shader-opts", string.Create(CultureInfo.InvariantCulture, $"split_x={clamped:0.####}"));
+    }
+
+    private bool TrySetProperty(string name, string value)
+    {
+        lock (_sync)
+        {
+            if (_disposed || _mpv == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            return _lib.SetPropertyString(_mpv, name, value) >= 0;
+        }
+    }
+
+    private static string EnsureVerticalWipeShaderFile()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "AutoDubber");
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, "vertical_wipe_v2.glsl");
+        const string shaderSource = """
+            //!PARAM split_x
+            //!TYPE float
+            //!MINIMUM 0.0
+            //!MAXIMUM 1.0
+            0.5
+
+            //!HOOK MAIN
+            //!BIND HOOKED
+            //!DESC AutoDubber Vertical Split Wipe (Primary Left / Additional Right)
+            //!HEIGHT HOOKED.h 2 /
+
+            vec4 hook() {
+                vec2 pos = HOOKED_pos;
+                float distPx = abs(pos.x - split_x) * HOOKED_size.x;
+                if (distPx <= 1.25) {
+                    return vec4(1.0, 1.0, 1.0, 1.0);
+                }
+                float srcY = (pos.x < split_x) ? (pos.y * 0.5) : (0.5 + pos.y * 0.5);
+                return HOOKED_tex(vec2(pos.x, srcY));
+            }
+            """;
+
+        if (!File.Exists(path) || !string.Equals(File.ReadAllText(path), shaderSource, StringComparison.Ordinal))
+        {
+            File.WriteAllText(path, shaderSource, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
+
+        return path;
+    }
 
     public void LoadUrl(Uri streamUrl, bool startPaused = true)
     {
@@ -158,7 +256,7 @@ public sealed class LibMpvPlayer : IDisposable
         SetOption("wid", windowHandle.ToInt64().ToString(CultureInfo.InvariantCulture));
         if (OperatingSystem.IsWindows())
         {
-            SetOption("vo", "gpu");
+            SetOption("vo", "gpu-next");
             SetOption("gpu-context", "d3d11");
         }
         SetOption("force-window", "no");
@@ -182,6 +280,8 @@ public sealed class LibMpvPlayer : IDisposable
 
         _lib.ObserveProperty(_mpv, TimePosUserdata, "time-pos", MpvFormat.Double);
         _lib.ObserveProperty(_mpv, PauseUserdata, "pause", MpvFormat.Flag);
+        _lib.ObserveProperty(_mpv, MousePosUserdata, "mouse-pos", MpvFormat.String);
+        _lib.ObserveProperty(_mpv, OsdDimUserdata, "osd-dimensions", MpvFormat.String);
 
         _eventThread = new Thread(EventLoop)
         {
@@ -261,6 +361,66 @@ public sealed class LibMpvPlayer : IDisposable
             int flag = Marshal.ReadInt32(prop.Data);
             PauseChanged?.Invoke(flag != 0);
         }
+        else if (ev.ReplyUserdata == OsdDimUserdata && prop.Format == MpvFormat.String)
+        {
+            IntPtr strPtr = Marshal.ReadIntPtr(prop.Data);
+            string? json = strPtr != IntPtr.Zero ? Marshal.PtrToStringUTF8(strPtr) : null;
+            if (!string.IsNullOrWhiteSpace(json))
+            {
+                try
+                {
+                    using JsonDocument doc = JsonDocument.Parse(json);
+                    if (doc.RootElement.TryGetProperty("w", out JsonElement wEl)) _osdWidth = wEl.GetDouble();
+                    if (doc.RootElement.TryGetProperty("ml", out JsonElement mlEl)) _osdMarginLeft = mlEl.GetDouble();
+                    if (doc.RootElement.TryGetProperty("mr", out JsonElement mrEl)) _osdMarginRight = mrEl.GetDouble();
+                }
+                catch
+                {
+                    // Best-effort parsing
+                }
+            }
+        }
+        else if (ev.ReplyUserdata == MousePosUserdata && prop.Format == MpvFormat.String && _wipeModeActive)
+        {
+            IntPtr strPtr = Marshal.ReadIntPtr(prop.Data);
+            string? json = strPtr != IntPtr.Zero ? Marshal.PtrToStringUTF8(strPtr) : null;
+            if (!string.IsNullOrWhiteSpace(json))
+            {
+                try
+                {
+                    using JsonDocument doc = JsonDocument.Parse(json);
+                    bool hover = doc.RootElement.TryGetProperty("hover", out JsonElement hEl) && hEl.GetBoolean();
+                    if (hover && doc.RootElement.TryGetProperty("x", out JsonElement xEl) && _osdWidth > 1.0)
+                    {
+                        double normX = ComputeNormalizedVideoX(xEl.GetDouble(), _osdWidth);
+                        SetWipeSplitPosition(normX);
+                        WipeHoverSplitChanged?.Invoke(normX);
+                    }
+                }
+                catch
+                {
+                    // Best-effort parsing
+                }
+            }
+        }
+    }
+
+    public double ComputeNormalizedVideoX(double mouseX, double clientWidth)
+    {
+        if (clientWidth <= 1.0)
+        {
+            return 0.5;
+        }
+
+        double osdW = _osdWidth;
+        if (osdW > 1.0)
+        {
+            double scaledX = mouseX * (osdW / clientWidth);
+            double videoW = Math.Max(1.0, osdW - _osdMarginLeft - _osdMarginRight);
+            return Math.Clamp((scaledX - _osdMarginLeft) / videoW, 0.0, 1.0);
+        }
+
+        return Math.Clamp(mouseX / clientWidth, 0.0, 1.0);
     }
 
     private string ReadMpvError(int code)

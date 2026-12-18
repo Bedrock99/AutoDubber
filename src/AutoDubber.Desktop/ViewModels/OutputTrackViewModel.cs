@@ -124,7 +124,7 @@ public sealed partial class OutputTrackViewModel : ObservableObject
     }
 }
 
-public sealed record PreviewTrackOption(int? OneBasedIndex, string Label)
+public sealed record PreviewTrackOption(int? OneBasedIndex, string Label, bool IsAbCompareOption = false)
 {
     public override string ToString() => Label;
 }

@@ -30,14 +30,18 @@ public sealed class DelaySegmentsTrackBarView : Control
     public static readonly StyledProperty<double> DurationSecondsProperty =
         AvaloniaProperty.Register<DelaySegmentsTrackBarView, double>(nameof(DurationSeconds));
 
+    public static readonly StyledProperty<double> CurrentSecondsProperty =
+        AvaloniaProperty.Register<DelaySegmentsTrackBarView, double>(nameof(CurrentSeconds));
+
     private static readonly IBrush BackgroundBrush = new SolidColorBrush(Color.Parse("#12141A"));
     private static readonly Pen BorderPen = new(new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)), 1);
     private static readonly Pen DividerPen = new(new SolidColorBrush(Color.Parse("#18191E")), 1.2);
-    private static readonly Pen SelectedHighlightPen = new(new SolidColorBrush(Color.FromArgb(220, 255, 255, 255)), 1.5);
+    private static readonly Pen SelectedHighlightPen = new(new SolidColorBrush(Color.FromArgb(165, 255, 255, 255)), 1.2);
+    private static readonly Pen ActivePlaybackBorderPen = new(Brushes.White, 1.8);
 
     static DelaySegmentsTrackBarView()
     {
-        AffectsRender<DelaySegmentsTrackBarView>(SegmentsProperty, DurationSecondsProperty);
+        AffectsRender<DelaySegmentsTrackBarView>(SegmentsProperty, DurationSecondsProperty, CurrentSecondsProperty);
     }
 
     public IReadOnlyList<DelayTimelineBarSegment>? Segments
@@ -50,6 +54,12 @@ public sealed class DelaySegmentsTrackBarView : Control
     {
         get => GetValue(DurationSecondsProperty);
         set => SetValue(DurationSecondsProperty, value);
+    }
+
+    public double CurrentSeconds
+    {
+        get => GetValue(CurrentSecondsProperty);
+        set => SetValue(CurrentSecondsProperty, value);
     }
 
     public override void Render(DrawingContext context)
@@ -72,6 +82,25 @@ public sealed class DelaySegmentsTrackBarView : Control
 
         using DrawingContext.PushedState _ = context.PushClip(roundedBounds);
 
+        double currentSec = CurrentSeconds;
+        int activeIdx = -1;
+        if (double.IsFinite(currentSec) && currentSec >= 0.0)
+        {
+            for (int i = 0; i < segments.Count; i++)
+            {
+                if (currentSec >= segments[i].StartSeconds)
+                {
+                    activeIdx = i;
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }
+
+        Rect? activeRect = null;
+
         for (int i = 0; i < segments.Count; i++)
         {
             DelayTimelineBarSegment seg = segments[i];
@@ -87,7 +116,11 @@ public sealed class DelaySegmentsTrackBarView : Control
             var segRect = new Rect(x0, 0, width, bounds.Height);
             context.FillRectangle(seg.Brush, segRect);
 
-            if (seg.IsSelected && segments.Count > 1)
+            if (i == activeIdx)
+            {
+                activeRect = segRect;
+            }
+            else if (seg.IsSelected && segments.Count > 1)
             {
                 context.DrawLine(SelectedHighlightPen, new Point(x0, 0.75), new Point(x0 + width, 0.75));
             }
@@ -96,6 +129,12 @@ public sealed class DelaySegmentsTrackBarView : Control
             {
                 context.DrawLine(DividerPen, new Point(x0, 0), new Point(x0, bounds.Height));
             }
+        }
+
+        if (activeRect is { } active)
+        {
+            Rect frame = active.Width >= 4.0 && active.Height >= 4.0 ? active.Deflate(0.75) : active;
+            context.DrawRectangle(null, ActivePlaybackBorderPen, frame);
         }
     }
 

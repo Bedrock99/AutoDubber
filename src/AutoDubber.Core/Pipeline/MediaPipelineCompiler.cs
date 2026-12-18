@@ -21,12 +21,25 @@ public sealed record AudioExportOptions(
 }
 
 /// <summary>
-/// Preview-only diagnostic mode mixing two audio tracks into stereo (Left = primary/reference, Right = additional/target)
-/// so sync offset can be heard immediately without affecting final MKV export.
+/// Selects visual side-by-side / stacked / wipe comparison of primary and additional video tracks during live preview.
+/// </summary>
+public enum PreviewVideoCompareMode
+{
+    None,
+    SideBySide,
+    TopBottom,
+    OverlayWipe
+}
+
+/// <summary>
+/// Preview-only diagnostic mode mixing audio into stereo A/B and/or composing synced primary vs additional video
+/// without ever affecting final MKV export.
 /// </summary>
 public sealed record PreviewCompareOptions(
-    Guid LeftOutputTrackId,
-    Guid RightOutputTrackId);
+    Guid? LeftOutputTrackId = null,
+    Guid? RightOutputTrackId = null,
+    PreviewVideoCompareMode VideoMode = PreviewVideoCompareMode.None,
+    Guid? AdditionalSourceIdForVideo = null);
 
 /// <summary>
 /// Compilation parameters shared between live preview and final MKV export.
@@ -83,7 +96,9 @@ public sealed record PipelineSpec(
     IReadOnlyList<SubtitlePreparationTask> SubtitlePreparations,
     IReadOnlyList<OutputStreamPlan> OutputStreams,
     int? ChapterInputIndex,
-    bool IsPreview)
+    bool IsPreview,
+    PreviewVideoCompareMode VideoCompareMode = PreviewVideoCompareMode.None,
+    double? PreviewVideoAspectOverride = null)
 {
     /// <summary>
     /// Builds the complete ffmpeg ArgumentList for either a final MKV file or a Matroska preview pipe.
@@ -223,6 +238,21 @@ public sealed class MediaPipelineCompiler
         var outputTypeCounters = new Dictionary<char, int>();
         var streamSplits = new Dictionary<string, List<string>>(StringComparer.Ordinal);
 
+        MediaSource? comparePrimSource = project.PrimarySource;
+        MediaTrack? comparePrimVideo = comparePrimSource?.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Video);
+        AdditionalMediaSource? compareAddSource = options.PreviewCompare is { VideoMode: not PreviewVideoCompareMode.None } vcmp
+            ? (vcmp.AdditionalSourceIdForVideo is { } vidSrcId
+                ? project.AdditionalSources.FirstOrDefault(a => a.Source.Id == vidSrcId)
+                : project.AdditionalSources.FirstOrDefault())
+            : null;
+        MediaTrack? compareAddVideo = compareAddSource?.Source.Tracks.FirstOrDefault(t => t.Type == MediaTrackType.Video);
+        bool videoCompareActive = isPreview &&
+                                  options.PreviewCompare is { VideoMode: not PreviewVideoCompareMode.None } &&
+                                  comparePrimSource is not null &&
+                                  comparePrimVideo is not null &&
+                                  compareAddSource is not null &&
+                                  compareAddVideo is not null;
+
         int? chapterInputIndex = null;
         if (project.PrimarySource is not null)
         {
@@ -233,7 +263,7 @@ public sealed class MediaPipelineCompiler
                 project.ResolveTrack(t) is { Track.Type: MediaTrackType.Audio } &&
                 project.GetEffectiveSync(t).FillGapsWithPrimaryAudio);
 
-            if (primaryUsed || hasChapters || primaryNeededForGapFill)
+            if (primaryUsed || hasChapters || primaryNeededForGapFill || videoCompareActive)
             {
                 int primaryIndex = GetOrAddInput(
                     inputs,
@@ -260,6 +290,11 @@ public sealed class MediaPipelineCompiler
             }
 
             (MediaSource source, MediaTrack track) = resolved.Value;
+            if (videoCompareActive && track.Type == MediaTrackType.Video)
+            {
+                // Replaced by synchronized dual-video comparison stream in preview-only mode
+                continue;
+            }
             SyncSettings sync = project.GetEffectiveSync(config);
             SyncMath.ValidateStretchFactor(sync.StretchFactor);
 
@@ -358,19 +393,41 @@ public sealed class MediaPipelineCompiler
             }
         }
 
+        PreviewVideoCompareMode activeVideoMode = PreviewVideoCompareMode.None;
+        double? videoAspectOverride = null;
+
         if (options.PreviewCompare is { } compare)
         {
-            AppendCompareAudioStream(
-                project,
-                compare,
-                startTime,
-                options,
-                inputs,
-                inputLookup,
-                filterChains,
-                streamSplits,
-                outputStreams,
-                outputTypeCounters);
+            if (compare.LeftOutputTrackId is not null && compare.RightOutputTrackId is not null)
+            {
+                AppendCompareAudioStream(
+                    project,
+                    compare,
+                    startTime,
+                    options,
+                    inputs,
+                    inputLookup,
+                    filterChains,
+                    streamSplits,
+                    outputStreams,
+                    outputTypeCounters);
+            }
+
+            if (videoCompareActive)
+            {
+                (activeVideoMode, videoAspectOverride) = AppendCompareVideoStream(
+                    comparePrimSource!,
+                    comparePrimVideo!,
+                    compareAddSource!,
+                    compareAddVideo!,
+                    compare.VideoMode,
+                    startTime,
+                    inputs,
+                    inputLookup,
+                    filterChains,
+                    outputStreams,
+                    outputTypeCounters);
+            }
         }
 
         ResolveStreamSplits(streamSplits, filterChains);
@@ -382,7 +439,9 @@ public sealed class MediaPipelineCompiler
             SubtitlePreparations: subtitlePreparations,
             OutputStreams: outputStreams,
             ChapterInputIndex: chapterInputIndex,
-            IsPreview: isPreview);
+            IsPreview: isPreview,
+            VideoCompareMode: activeVideoMode,
+            PreviewVideoAspectOverride: videoAspectOverride);
     }
 
     private static void AppendCompareAudioStream(
@@ -471,6 +530,235 @@ public sealed class MediaPipelineCompiler
             TypeOutputIndex: compareAudioIdx,
             CodecArgs: BuildAudioEncodeArgs(compareAudioIdx, options.EffectiveAudioOptions),
             MetadataArgs: BuildMetadataArgs(compareConfig, 'a', compareAudioIdx)));
+    }
+
+    private static (PreviewVideoCompareMode Mode, double? AspectOverride) AppendCompareVideoStream(
+        MediaSource primarySource,
+        MediaTrack primaryVideo,
+        AdditionalMediaSource additionalEntry,
+        MediaTrack additionalVideo,
+        PreviewVideoCompareMode videoMode,
+        TimeSpan startTime,
+        List<PipelineInput> inputs,
+        Dictionary<InputKey, int> inputLookup,
+        List<string> filterChains,
+        List<OutputStreamPlan> outputStreams,
+        Dictionary<char, int> outputTypeCounters)
+    {
+        int rawW = primaryVideo.Width is > 0 ? primaryVideo.Width.Value : 640;
+        int rawH = primaryVideo.Height is > 0 ? primaryVideo.Height.Value : 360;
+        int maxH = videoMode == PreviewVideoCompareMode.SideBySide ? 540 : 480;
+        int halfH = Math.Clamp(rawH, 240, maxH);
+        halfH = halfH % 2 == 0 ? halfH : halfH - 1;
+        int halfW = Math.Clamp((int)Math.Round(halfH * (rawW / (double)rawH) / 2.0) * 2, 320, 960);
+
+        string fpsExpr = ResolveFpsFilterExpression(primaryVideo);
+        string normTail = string.Create(
+            CultureInfo.InvariantCulture,
+            $"fps=fps={fpsExpr},scale={halfW}:{halfH}:force_original_aspect_ratio=decrease,pad={halfW}:{halfH}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p");
+
+        // Primary video stream normalized to halfW x halfH @ target fps
+        int primInputIdx = GetOrAddInput(
+            inputs,
+            inputLookup,
+            primarySource.FilePath,
+            startTime > TimeSpan.FromMilliseconds(0.5) ? startTime : null,
+            null,
+            null);
+        const string primOutPad = "[vcmp_prim]";
+        filterChains.Add($"[{primInputIdx}:{primaryVideo.StreamIndex}]setpts=PTS-STARTPTS,{normTail}{primOutPad}");
+
+        // Additional video stream aligned 1:1 with the same sync segments & gaps as audio
+        const string secOutPad = "[vcmp_sec]";
+        AddVideoFilterChainsForSync(
+            primarySource,
+            additionalEntry.Source,
+            additionalVideo,
+            additionalEntry.Sync,
+            startTime,
+            secOutPad,
+            halfW,
+            halfH,
+            fpsExpr,
+            normTail,
+            inputs,
+            inputLookup,
+            filterChains);
+
+        int videoOutIdx = outputTypeCounters.GetValueOrDefault('v');
+        outputTypeCounters['v'] = videoOutIdx + 1;
+        string finalPad = $"[vout_cmp_{videoOutIdx}]";
+        string stackFilter = videoMode == PreviewVideoCompareMode.SideBySide ? "hstack" : "vstack";
+        filterChains.Add($"{primOutPad}{secOutPad}{stackFilter}=inputs=2:shortest=1{finalPad}");
+
+        var dummyConfig = new OutputTrackConfig
+        {
+            SourceId = primarySource.Id,
+            SourceStreamIndex = primaryVideo.StreamIndex,
+            IsEnabled = true,
+            Order = -1,
+            OutputLanguage = primaryVideo.Language,
+            OutputTitle = videoMode switch
+            {
+                PreviewVideoCompareMode.SideBySide => "Video Compare (Nebeneinander)",
+                PreviewVideoCompareMode.TopBottom => "Video Compare (Übereinander)",
+                _ => "Video Compare (Maus-Wipe)"
+            },
+            IsDefault = true
+        };
+
+        outputStreams.Insert(0, new OutputStreamPlan(
+            Config: dummyConfig,
+            SourceTrack: primaryVideo,
+            MapSelector: finalPad,
+            StreamTypeChar: 'v',
+            TypeOutputIndex: videoOutIdx,
+            CodecArgs:
+            [
+                $"-c:v:{videoOutIdx}", "libx264",
+                "-preset", "ultrafast",
+                "-tune", "zerolatency",
+                "-crf", "23",
+                "-pix_fmt", "yuv420p"
+            ],
+            MetadataArgs: BuildMetadataArgs(dummyConfig, 'v', videoOutIdx)));
+
+        double? aspectOverride = videoMode == PreviewVideoCompareMode.OverlayWipe
+            ? halfW / (double)halfH
+            : null;
+        return (videoMode, aspectOverride);
+    }
+
+    private static string ResolveFpsFilterExpression(MediaTrack videoTrack)
+    {
+        if (!string.IsNullOrWhiteSpace(videoTrack.FrameRateRaw) && videoTrack.FrameRateRaw.Contains('/'))
+        {
+            string[] parts = videoTrack.FrameRateRaw.Split('/');
+            if (parts.Length == 2 &&
+                double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double num) &&
+                double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double den) &&
+                den > 0 && num / den is > 10.0 and < 121.0)
+            {
+                return videoTrack.FrameRateRaw.Trim();
+            }
+        }
+
+        if (videoTrack.FrameRate is { } fps && fps is > 10.0 and < 121.0)
+        {
+            return fps.ToString("0.###", CultureInfo.InvariantCulture);
+        }
+
+        return "24000/1001";
+    }
+
+    private static void AddVideoFilterChainsForSync(
+        MediaSource primarySource,
+        MediaSource additionalSource,
+        MediaTrack videoTrack,
+        SyncSettings sync,
+        TimeSpan startTime,
+        string outputPad,
+        int halfW,
+        int halfH,
+        string fpsExpr,
+        string normTail,
+        List<PipelineInput> inputs,
+        Dictionary<InputKey, int> inputLookup,
+        List<string> filterChains)
+    {
+        List<SyncSegment> activeSegs = sync.GetSegments()
+            .Where(s => s.MasterEnd is null || s.MasterEnd > startTime)
+            .Select(s => s.MasterStart < startTime ? s with { MasterStart = startTime } : s)
+            .ToList();
+
+        (TimeSpan? baseSeek, List<TimelineAudioPiece> pieces) = ComputeTimelinePieces(
+            primarySource,
+            additionalSource,
+            videoTrack,
+            sync,
+            startTime,
+            activeSegs,
+            fillGaps: true);
+
+        int dubCount = pieces.Count(p => !p.IsPrimaryGap);
+        if (dubCount == 1 && pieces.Count == 1 && pieces[0].SilenceDelayMs == 0 && pieces[0].TrimStartSec <= 0.001 && pieces[0].TrimEndSec is null)
+        {
+            int singleInIdx = GetOrAddInput(inputs, inputLookup, additionalSource.FilePath, baseSeek, null, null);
+            string ptsExpr = sync.HasStretch
+                ? string.Create(CultureInfo.InvariantCulture, $"setpts=(PTS-STARTPTS)*{sync.StretchFactor:0.########}")
+                : "setpts=PTS-STARTPTS";
+            filterChains.Add($"[{singleInIdx}:{videoTrack.StreamIndex}]{ptsExpr},{normTail}{outputPad}");
+            return;
+        }
+
+        string[] dubSplitPads = [];
+        if (dubCount > 0)
+        {
+            int secInIdx = GetOrAddInput(inputs, inputLookup, additionalSource.FilePath, baseSeek, null, null);
+            string ptsExpr = sync.HasStretch
+                ? string.Create(CultureInfo.InvariantCulture, $"setpts=(PTS-STARTPTS)*{sync.StretchFactor:0.########}")
+                : "setpts=PTS-STARTPTS";
+            string basePrepPad = "[vcmp_sec_prep]";
+            filterChains.Add($"[{secInIdx}:{videoTrack.StreamIndex}]{ptsExpr},{normTail}{basePrepPad}");
+
+            if (dubCount == 1)
+            {
+                dubSplitPads = [basePrepPad];
+            }
+            else
+            {
+                dubSplitPads = Enumerable.Range(0, dubCount)
+                    .Select(i => $"[vsegin_{i}]")
+                    .ToArray();
+                filterChains.Add($"{basePrepPad}split={dubCount}{string.Concat(dubSplitPads)}");
+            }
+        }
+
+        var concatInputs = new List<string>(pieces.Count * 2);
+        int dubIdx = 0;
+
+        for (int pIdx = 0; pIdx < pieces.Count; pIdx++)
+        {
+            TimelineAudioPiece piece = pieces[pIdx];
+            if (piece.IsPrimaryGap)
+            {
+                double gapDur = Math.Max(0.04, piece.GapMasterEndSec - piece.GapMasterStartSec);
+                string gapPad = $"[vgap_{pIdx}]";
+                filterChains.Add(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"color=c=#12141A:s={halfW}x{halfH}:r={fpsExpr}:d={gapDur:0.######},setsar=1,format=yuv420p{gapPad}"));
+                concatInputs.Add(gapPad);
+                continue;
+            }
+
+            if (piece.SilenceDelayMs > 0)
+            {
+                double delayDur = Math.Max(0.04, piece.SilenceDelayMs / 1000.0);
+                string prePad = $"[vdelay_{pIdx}]";
+                filterChains.Add(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"color=c=#12141A:s={halfW}x{halfH}:r={fpsExpr}:d={delayDur:0.######},setsar=1,format=yuv420p{prePad}"));
+                concatInputs.Add(prePad);
+            }
+
+            string srcPad = dubSplitPads[dubIdx++];
+            string piecePad = $"[vpiece_{pIdx}]";
+            string trimFilter = piece.TrimEndSec is { } trimEnd
+                ? string.Create(CultureInfo.InvariantCulture, $"trim=start={piece.TrimStartSec:0.######}:end={trimEnd:0.######},setpts=PTS-STARTPTS")
+                : string.Create(CultureInfo.InvariantCulture, $"trim=start={piece.TrimStartSec:0.######},setpts=PTS-STARTPTS");
+            filterChains.Add($"{srcPad}{trimFilter}{piecePad}");
+            concatInputs.Add(piecePad);
+        }
+
+        if (concatInputs.Count == 1)
+        {
+            string onlyPad = concatInputs[0];
+            filterChains[^1] = filterChains[^1][..^onlyPad.Length] + outputPad;
+        }
+        else
+        {
+            filterChains.Add($"{string.Concat(concatInputs)}concat=n={concatInputs.Count}:v=1:a=0{outputPad}");
+        }
     }
 
     private static bool HasMultipleActiveSegments(TimeSpan startTime, SyncSettings sync)
@@ -694,119 +982,14 @@ public sealed class MediaPipelineCompiler
             return;
         }
 
-        double s = sync.StretchFactor;
-        var pieces = new List<TimelineAudioPiece>();
-        double? primDurSec = project.PrimarySource?.Duration?.TotalSeconds;
-        double? dubDurSec = (source.Duration ?? track.Duration)?.TotalSeconds;
-
-        // First compute exact source positions across active segments (needed for baseSeek + gap slices)
-        double minNonNegSrc = double.MaxValue;
-        double? prevEndSrcSec = null;
-
-        var computed = new List<(SyncSegment Seg, double SegStartSec, double ActualStartSrc, double GapSec)>(activeSegs.Count);
-        foreach (SyncSegment seg in activeSegs)
-        {
-            double segStartSec = seg.MasterStart.TotalSeconds;
-            double offsetSec = seg.OffsetMs / 1000.0;
-            double desiredStartSrc = (segStartSec - offsetSec) / s;
-
-            double actualStartSrc;
-            double gapSec = 0.0;
-            if (prevEndSrcSec is { } prevEnd)
-            {
-                if (desiredStartSrc < prevEnd)
-                {
-                    actualStartSrc = prevEnd;
-                    gapSec = (prevEnd - desiredStartSrc) * s;
-                }
-                else
-                {
-                    actualStartSrc = desiredStartSrc;
-                }
-            }
-            else if (desiredStartSrc < 0)
-            {
-                actualStartSrc = 0.0;
-                gapSec = (-desiredStartSrc) * s;
-            }
-            else
-            {
-                actualStartSrc = desiredStartSrc;
-            }
-
-            if (actualStartSrc >= 0.0 && actualStartSrc < minNonNegSrc)
-            {
-                minNonNegSrc = actualStartSrc;
-            }
-
-            computed.Add((seg, segStartSec, actualStartSrc, gapSec));
-
-            if (seg.MasterEnd is { } endM)
-            {
-                double segDur = Math.Max(0.01, (endM.TotalSeconds - segStartSec) - gapSec);
-                prevEndSrcSec = actualStartSrc + (segDur / s);
-            }
-        }
-
-        double baseSeekSec = minNonNegSrc < double.MaxValue ? minNonNegSrc : 0.0;
-        TimeSpan? baseSeek = baseSeekSec > 0.0005 ? TimeSpan.FromSeconds(baseSeekSec) : null;
-
-        for (int j = 0; j < computed.Count; j++)
-        {
-            (SyncSegment seg, double segStartSec, double actualStartSrc, double gapSec) = computed[j];
-            long gapMs = (long)Math.Round(gapSec * 1000.0, MidpointRounding.AwayFromZero);
-
-            bool fillThisGap = fillGaps && gapSec > 0.02;
-            if (fillThisGap)
-            {
-                pieces.Add(new TimelineAudioPiece(
-                    IsPrimaryGap: true,
-                    GapMasterStartSec: segStartSec,
-                    GapMasterEndSec: segStartSec + gapSec,
-                    TrimStartSec: 0,
-                    TrimEndSec: null,
-                    SilenceDelayMs: 0));
-            }
-
-            double trimStart = Math.Max(0.0, (actualStartSrc - baseSeekSec) * s);
-            long silenceDelayMs = (!fillThisGap && gapMs > 0) ? gapMs : 0;
-
-            if (seg.MasterEnd is { } endM)
-            {
-                double segDurationMaster = Math.Max(0.01, (endM.TotalSeconds - segStartSec) - gapSec);
-                double trimEnd = trimStart + segDurationMaster;
-                pieces.Add(new TimelineAudioPiece(false, 0, 0, trimStart, trimEnd, silenceDelayMs));
-            }
-            else if (fillGaps && primDurSec is { } pDur && dubDurSec is { } dDur)
-            {
-                double dubStartMasterSec = segStartSec + gapSec;
-                double availSrc = Math.Max(0.0, dDur - actualStartSrc);
-                double dubEndMasterSec = dubStartMasterSec + (availSrc * s);
-
-                if (pDur > dubEndMasterSec + 0.25)
-                {
-                    if (availSrc > 0.05)
-                    {
-                        double trimEnd = trimStart + (availSrc * s);
-                        pieces.Add(new TimelineAudioPiece(false, 0, 0, trimStart, trimEnd, silenceDelayMs));
-                    }
-
-                    double tailGapStart = Math.Max(dubEndMasterSec, startTime.TotalSeconds);
-                    if (pDur > tailGapStart + 0.02)
-                    {
-                        pieces.Add(new TimelineAudioPiece(true, tailGapStart, pDur, 0, null, 0));
-                    }
-                }
-                else
-                {
-                    pieces.Add(new TimelineAudioPiece(false, 0, 0, trimStart, null, silenceDelayMs));
-                }
-            }
-            else
-            {
-                pieces.Add(new TimelineAudioPiece(false, 0, 0, trimStart, null, silenceDelayMs));
-            }
-        }
+        (TimeSpan? baseSeek, List<TimelineAudioPiece> pieces) = ComputeTimelinePieces(
+            project.PrimarySource,
+            source,
+            track,
+            sync,
+            startTime,
+            activeSegs,
+            fillGaps);
 
         int dubCount = pieces.Count(p => !p.IsPrimaryGap);
         string[] dubSplitPads = [];
@@ -978,6 +1161,131 @@ public sealed class MediaPipelineCompiler
         }
 
         return $"[{inputIndex}:{streamIndex}]{string.Join(',', filters)}{outputPad}";
+    }
+
+    private static (TimeSpan? BaseSeek, List<TimelineAudioPiece> Pieces) ComputeTimelinePieces(
+        MediaSource? primarySource,
+        MediaSource source,
+        MediaTrack track,
+        SyncSettings sync,
+        TimeSpan startTime,
+        IReadOnlyList<SyncSegment> activeSegs,
+        bool fillGaps)
+    {
+        double s = sync.StretchFactor;
+        var pieces = new List<TimelineAudioPiece>();
+        double? primDurSec = primarySource?.Duration?.TotalSeconds;
+        double? dubDurSec = (source.Duration ?? track.Duration)?.TotalSeconds;
+
+        double minNonNegSrc = double.MaxValue;
+        double? prevEndSrcSec = null;
+
+        var computed = new List<(SyncSegment Seg, double SegStartSec, double ActualStartSrc, double GapSec)>(activeSegs.Count);
+        foreach (SyncSegment seg in activeSegs)
+        {
+            double segStartSec = seg.MasterStart.TotalSeconds;
+            double offsetSec = seg.OffsetMs / 1000.0;
+            double desiredStartSrc = (segStartSec - offsetSec) / s;
+
+            double actualStartSrc;
+            double gapSec = 0.0;
+            if (prevEndSrcSec is { } prevEnd)
+            {
+                if (desiredStartSrc < prevEnd)
+                {
+                    actualStartSrc = prevEnd;
+                    gapSec = (prevEnd - desiredStartSrc) * s;
+                }
+                else
+                {
+                    actualStartSrc = desiredStartSrc;
+                }
+            }
+            else if (desiredStartSrc < 0)
+            {
+                actualStartSrc = 0.0;
+                gapSec = (-desiredStartSrc) * s;
+            }
+            else
+            {
+                actualStartSrc = desiredStartSrc;
+            }
+
+            if (actualStartSrc >= 0.0 && actualStartSrc < minNonNegSrc)
+            {
+                minNonNegSrc = actualStartSrc;
+            }
+
+            computed.Add((seg, segStartSec, actualStartSrc, gapSec));
+
+            if (seg.MasterEnd is { } endM)
+            {
+                double segDur = Math.Max(0.01, (endM.TotalSeconds - segStartSec) - gapSec);
+                prevEndSrcSec = actualStartSrc + (segDur / s);
+            }
+        }
+
+        double baseSeekSec = minNonNegSrc < double.MaxValue ? minNonNegSrc : 0.0;
+        TimeSpan? baseSeek = baseSeekSec > 0.0005 ? TimeSpan.FromSeconds(baseSeekSec) : null;
+
+        for (int j = 0; j < computed.Count; j++)
+        {
+            (SyncSegment seg, double segStartSec, double actualStartSrc, double gapSec) = computed[j];
+            long gapMs = (long)Math.Round(gapSec * 1000.0, MidpointRounding.AwayFromZero);
+
+            bool fillThisGap = fillGaps && gapSec > 0.02;
+            if (fillThisGap)
+            {
+                pieces.Add(new TimelineAudioPiece(
+                    IsPrimaryGap: true,
+                    GapMasterStartSec: segStartSec,
+                    GapMasterEndSec: segStartSec + gapSec,
+                    TrimStartSec: 0,
+                    TrimEndSec: null,
+                    SilenceDelayMs: 0));
+            }
+
+            double trimStart = Math.Max(0.0, (actualStartSrc - baseSeekSec) * s);
+            long silenceDelayMs = (!fillThisGap && gapMs > 0) ? gapMs : 0;
+
+            if (seg.MasterEnd is { } endM)
+            {
+                double segDurationMaster = Math.Max(0.01, (endM.TotalSeconds - segStartSec) - gapSec);
+                double trimEnd = trimStart + segDurationMaster;
+                pieces.Add(new TimelineAudioPiece(false, 0, 0, trimStart, trimEnd, silenceDelayMs));
+            }
+            else if (fillGaps && primDurSec is { } pDur && dubDurSec is { } dDur)
+            {
+                double dubStartMasterSec = segStartSec + gapSec;
+                double availSrc = Math.Max(0.0, dDur - actualStartSrc);
+                double dubEndMasterSec = dubStartMasterSec + (availSrc * s);
+
+                if (pDur > dubEndMasterSec + 0.25)
+                {
+                    if (availSrc > 0.05)
+                    {
+                        double trimEnd = trimStart + (availSrc * s);
+                        pieces.Add(new TimelineAudioPiece(false, 0, 0, trimStart, trimEnd, silenceDelayMs));
+                    }
+
+                    double tailGapStart = Math.Max(dubEndMasterSec, startTime.TotalSeconds);
+                    if (pDur > tailGapStart + 0.02)
+                    {
+                        pieces.Add(new TimelineAudioPiece(true, tailGapStart, pDur, 0, null, 0));
+                    }
+                }
+                else
+                {
+                    pieces.Add(new TimelineAudioPiece(false, 0, 0, trimStart, null, silenceDelayMs));
+                }
+            }
+            else
+            {
+                pieces.Add(new TimelineAudioPiece(false, 0, 0, trimStart, null, silenceDelayMs));
+            }
+        }
+
+        return (baseSeek, pieces);
     }
 
     private static List<string> BuildStretchFilters(
