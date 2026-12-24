@@ -647,6 +647,44 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
     }
 
     [RelayCommand]
+    private void NudgeCutStart(double deltaMs)
+    {
+        if (!IsEditorIdle || SelectedAdditionalSource is null) return;
+        if (SelectedAdditionalSource.NudgeSelectedCutStart(deltaMs) &&
+            SelectedAdditionalSource.SelectedSegment is { } seg)
+        {
+            StatusText = $"Schnitt-Position verschoben auf {seg.HeaderLabel}.";
+            if (ShowWaveform)
+            {
+                RenderWaveformFromCaches(_currentMasterPosition);
+            }
+        }
+    }
+
+    [RelayCommand]
+    private void MoveCutToPlayhead()
+    {
+        if (!IsEditorIdle || SelectedAdditionalSource is null || _project.PrimarySource is null)
+        {
+            return;
+        }
+
+        if (SelectedAdditionalSource.SelectedSegment is not { IsBaseSegment: false } seg)
+        {
+            return;
+        }
+
+        if (SelectedAdditionalSource.MoveCutPoint(seg, _currentMasterPosition.TotalMilliseconds))
+        {
+            StatusText = $"Schnitt-Position auf Playhead verschoben ({seg.HeaderLabel}).";
+            if (ShowWaveform)
+            {
+                RenderWaveformFromCaches(_currentMasterPosition);
+            }
+        }
+    }
+
+    [RelayCommand]
     private void AddCutAtPlayhead()
     {
         if (!IsEditorIdle || SelectedAdditionalSource is null || _project.PrimarySource is null)

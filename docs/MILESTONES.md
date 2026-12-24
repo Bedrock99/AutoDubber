@@ -216,3 +216,14 @@ Letzte Aktualisierung: **2026-11-27**
 - **Verifiziert**:
   - `dotnet build AutoDubber.slnx -c Release` mit `0` Warnungen und `0` Fehlern.
   - `dotnet test AutoDubber.slnx` mit `68/68` bestandenen Tests (inkl. `< 5 %`-Copy-Test, `volume`-Filter- & A/B-Compare-Test sowie `.autodubber.json`-Round-Trip).
+
+---
+
+## v1.6.0 — Schnitt-Zeitpunkte auf Zeitleiste verschiebbar (`done`)
+- **Umgesetzt**:
+  1. **Verschiebbare Schnitt-Position inkl. Millisekunden (`AdditionalSourceViewModel`, `SyncSegmentItemViewModel`)**: `MasterStartMs` eines ausgewählten Schnitt-Segments lässt sich über `MoveCutPoint` / `NudgeSelectedCutStart` auf der Zeitleiste vor- und zurückschieben (`50 ms` Mindestabstand zu Nachbarsegmenten/Ende); `RangeText` & `HeaderLabel` zeigen `hh:mm:ss.fff` an.
+  2. **UI-Steuerung (`MainWindow.axaml`, `MainWindowViewModel`)**: Unter *DELAYS (Segmente)* getrennte Zeilen für **Delay (ms)** (`-1s…+1s`) und **Schnitt-Zeit** (`-10s`, `-1s`, `-100ms`, `-10ms`, `+10ms`, `+100ms`, `+1s`, `+10s`) plus **Schnitt an Playhead setzen** — inkl. Live-Aktualisierung von Trackbar-Balken, Wellenform-Schnittmarkern und Vorschau.
+  3. **Version & Doku**: Auf **`1.6.0`** angehoben (`AutoDubber.Desktop.csproj`, `README.md`, `docs/`).
+- **Verifiziert**:
+  - `dotnet build AutoDubber.slnx -c Release` mit `0` Warnungen und `0` Fehlern.
+  - `dotnet test AutoDubber.slnx` mit `68/68` bestandenen Tests.

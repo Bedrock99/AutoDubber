@@ -32,6 +32,7 @@ public static class SegmentColorPalette
 /// </summary>
 public sealed partial class SyncSegmentItemViewModel : ObservableObject
 {
+    private double _masterStartMs;
     private readonly Action _onOffsetChanged;
     private bool _suppress;
     private int _segmentNumber = 1;
@@ -39,13 +40,30 @@ public sealed partial class SyncSegmentItemViewModel : ObservableObject
 
     public SyncSegmentItemViewModel(double masterStartMs, double offsetMs, Action onOffsetChanged)
     {
-        MasterStartMs = Math.Max(0.0, masterStartMs);
+        _masterStartMs = Math.Max(0.0, masterStartMs);
+        IsBaseSegment = masterStartMs <= 0.0;
         _offsetMs = offsetMs;
         _onOffsetChanged = onOffsetChanged;
     }
 
-    public double MasterStartMs { get; }
-    public bool IsBaseSegment => MasterStartMs <= 0.0;
+    public bool IsBaseSegment { get; }
+
+    public double MasterStartMs
+    {
+        get => _masterStartMs;
+        internal set
+        {
+            double clean = Math.Max(0.0, value);
+            if (Math.Abs(_masterStartMs - clean) > 0.001)
+            {
+                _masterStartMs = clean;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(HeaderLabel));
+                OnPropertyChanged(nameof(RangeText));
+                OnPropertyChanged(nameof(DisplayText));
+            }
+        }
+    }
 
     public int SegmentNumber
     {
@@ -83,7 +101,7 @@ public sealed partial class SyncSegmentItemViewModel : ObservableObject
         get
         {
             TimeSpan ts = TimeSpan.FromMilliseconds(MasterStartMs);
-            return $"Ab {FormatHms(ts)}";
+            return $"Ab {FormatHms(ts, includeMs: !IsBaseSegment)}";
         }
     }
 
@@ -91,9 +109,9 @@ public sealed partial class SyncSegmentItemViewModel : ObservableObject
     {
         get
         {
-            string startStr = FormatHms(TimeSpan.FromMilliseconds(MasterStartMs));
+            string startStr = FormatHms(TimeSpan.FromMilliseconds(MasterStartMs), includeMs: !IsBaseSegment);
             string endStr = MasterEndMs is { } endMs && endMs > MasterStartMs
-                ? FormatHms(TimeSpan.FromMilliseconds(endMs))
+                ? FormatHms(TimeSpan.FromMilliseconds(endMs), includeMs: true)
                 : "Ende";
             return $"{SegmentNumber}. Ab {startStr} – {endStr}";
         }
@@ -128,8 +146,15 @@ public sealed partial class SyncSegmentItemViewModel : ObservableObject
         }
     }
 
-    private static string FormatHms(TimeSpan ts) =>
-        ts <= TimeSpan.Zero ? "00:00:00" : ts.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture);
+    private static string FormatHms(TimeSpan ts, bool includeMs = false)
+    {
+        if (ts <= TimeSpan.Zero)
+        {
+            return includeMs ? "00:00:00.000" : "00:00:00";
+        }
+
+        return ts.ToString(includeMs ? @"hh\:mm\:ss\.fff" : @"hh\:mm\:ss", CultureInfo.InvariantCulture);
+    }
 }
 
 /// <summary>
@@ -168,9 +193,11 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
     public event Action? SegmentsVisualChanged;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanMoveSelectedCut))]
     private SyncSegmentItemViewModel? _selectedSegment;
 
     public bool HasCutSegments => Segments.Count > 1;
+    public bool CanMoveSelectedCut => SelectedSegment is { IsBaseSegment: false };
 
     public double ActiveOffsetMs
     {
@@ -320,6 +347,41 @@ public sealed partial class AdditionalSourceViewModel : ObservableObject
     public void NudgeActiveOffset(double deltaMs)
     {
         ActiveOffsetMs = Math.Round(ActiveOffsetMs + deltaMs, 3);
+    }
+
+    public bool NudgeSelectedCutStart(double deltaMs) =>
+        SelectedSegment is { IsBaseSegment: false } seg && MoveCutPoint(seg, seg.MasterStartMs + deltaMs);
+
+    public bool MoveCutPoint(SyncSegmentItemViewModel? item, double targetMasterStartMs)
+    {
+        if (item is null || item.IsBaseSegment || !double.IsFinite(targetMasterStartMs))
+        {
+            return false;
+        }
+
+        int idx = Segments.IndexOf(item);
+        if (idx <= 0)
+        {
+            return false;
+        }
+
+        const double minGapMs = 50.0;
+        double minMs = Math.Max(minGapMs, Segments[idx - 1].MasterStartMs + minGapMs);
+        double maxMs = idx + 1 < Segments.Count
+            ? Math.Max(minMs, Segments[idx + 1].MasterStartMs - minGapMs)
+            : (_masterDurationMs is { } dur && dur > minMs + minGapMs ? dur - minGapMs : double.MaxValue);
+
+        double clamped = Math.Round(Math.Clamp(targetMasterStartMs, minMs, maxMs));
+        if (Math.Abs(clamped - item.MasterStartMs) < 0.5)
+        {
+            return false;
+        }
+
+        item.MasterStartMs = clamped;
+        RefreshSegmentBounds();
+        CommitSync();
+        SegmentsVisualChanged?.Invoke();
+        return true;
     }
 
     private void RebuildSegments(SyncSettings sync)
