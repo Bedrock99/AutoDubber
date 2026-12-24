@@ -34,6 +34,7 @@ public sealed class ProjectSerializerTests
         deAudio.OutputLanguage = "ger";
         deAudio.OutputTitle = "Deutsch Custom";
         deAudio.IsDefault = true;
+        deAudio.VolumePercent = 125.0;
         Assert.True(project.MoveOutputTrack(deAudio.Id, -2));
 
         var audioOptions = new AudioExportOptions("eac3", 640);
@@ -73,6 +74,7 @@ public sealed class ProjectSerializerTests
         Assert.Equal("Deutsch Custom", restoredDeAudio.OutputTitle);
         Assert.Equal("ger", restoredDeAudio.OutputLanguage);
         Assert.True(restoredDeAudio.IsDefault);
+        Assert.Equal(125.0, restoredDeAudio.VolumePercent);
         Assert.Equal(deAudio.Order, restoredDeAudio.Order);
     }
 

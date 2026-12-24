@@ -141,7 +141,8 @@ public static partial class EpisodeMatcher
                 OutputLanguage: cfg.OutputLanguage,
                 OutputTitle: cfg.OutputTitle,
                 IsDefault: cfg.IsDefault,
-                IsForced: cfg.IsForced));
+                IsForced: cfg.IsForced,
+                VolumePercent: cfg.VolumePercent));
         }
 
         return rules;
@@ -193,6 +194,7 @@ public static partial class EpisodeMatcher
             match.Config.IsEnabled = rule.IsEnabled;
             match.Config.IsDefault = rule.IsDefault;
             match.Config.IsForced = rule.IsForced;
+            match.Config.VolumePercent = rule.VolumePercent;
             if (!string.IsNullOrWhiteSpace(rule.OutputLanguage))
             {
                 match.Config.OutputLanguage = rule.OutputLanguage;

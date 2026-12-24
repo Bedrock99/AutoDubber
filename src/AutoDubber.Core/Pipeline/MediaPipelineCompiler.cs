@@ -304,9 +304,14 @@ public sealed class MediaPipelineCompiler
 
             (TimeSpan? inputSeek, double remainingDelayMs) = ComputeInputTiming(startTime, sync);
 
+            string? volumeFilter = track.Type == MediaTrackType.Audio
+                ? BuildVolumeFilter(config)
+                : null;
+
             (MediaSource PrimSrc, MediaTrack PrimAudio)? gapFallback = ResolvePrimaryFallbackAudio(project, source, sync);
             bool needsAudioGraph = track.Type == MediaTrackType.Audio && (
                 sync.HasStretch ||
+                volumeFilter is not null ||
                 HasMultipleActiveSegments(startTime, sync) ||
                 (gapFallback is not null && HasMissingAudioGap(project.PrimarySource!, source, track, sync, startTime)));
 
@@ -354,7 +359,8 @@ public sealed class MediaPipelineCompiler
                     inputLookup: inputLookup,
                     filterChains: filterChains,
                     streamSplits: streamSplits,
-                    extraTailFilter: null);
+                    extraTailFilter: null,
+                    volumeFilter: volumeFilter);
 
                 outputStreams.Add(new OutputStreamPlan(
                     Config: config,
@@ -486,7 +492,8 @@ public sealed class MediaPipelineCompiler
             inputLookup,
             compareChains,
             streamSplits,
-            extraTailFilter: "aformat=sample_rates=48000:channel_layouts=mono");
+            extraTailFilter: "aformat=sample_rates=48000:channel_layouts=mono",
+            volumeFilter: BuildVolumeFilter(leftCfg));
 
         AddAudioFilterChainsForSync(
             project,
@@ -501,7 +508,8 @@ public sealed class MediaPipelineCompiler
             inputLookup,
             compareChains,
             streamSplits,
-            extraTailFilter: "aformat=sample_rates=48000:channel_layouts=mono");
+            extraTailFilter: "aformat=sample_rates=48000:channel_layouts=mono",
+            volumeFilter: BuildVolumeFilter(rightCfg));
 
         int compareAudioIdx = outputTypeCounters.GetValueOrDefault('a');
         outputTypeCounters['a'] = compareAudioIdx + 1;
@@ -948,7 +956,8 @@ public sealed class MediaPipelineCompiler
         Dictionary<InputKey, int> inputLookup,
         List<string> filterChains,
         Dictionary<string, List<string>> streamSplits,
-        string? extraTailFilter)
+        string? extraTailFilter,
+        string? volumeFilter = null)
     {
         List<SyncSegment> activeSegs = sync.GetSegments()
             .Where(s => s.MasterEnd is null || s.MasterEnd > startTime)
@@ -974,7 +983,8 @@ public sealed class MediaPipelineCompiler
                 effectiveSingle,
                 remainingDelayMs,
                 options,
-                extraTailFilter);
+                extraTailFilter,
+                volumeFilter);
 
             string rawPad = $"[{audioInputIdx}:{track.StreamIndex}]";
             string trackedPad = AcquireStreamPad(streamSplits, audioInputIdx, track.StreamIndex, uniqueTag);
@@ -998,12 +1008,17 @@ public sealed class MediaPipelineCompiler
             int inputIdx = GetOrAddInput(inputs, inputLookup, source.FilePath, baseSeek, null, null);
             string dubSrcPad = AcquireStreamPad(streamSplits, inputIdx, track.StreamIndex, $"{uniqueTag}_dub");
 
-            List<string> stretchFilters = BuildStretchFilters(track, sync, options);
+            List<string> sourceFilters = BuildStretchFilters(track, sync, options);
+            if (!string.IsNullOrWhiteSpace(volumeFilter))
+            {
+                sourceFilters.Add(volumeFilter);
+            }
+
             string splitSourcePad;
-            if (stretchFilters.Count > 0)
+            if (sourceFilters.Count > 0)
             {
                 string strPad = $"[str_{uniqueTag}]";
-                filterChains.Add($"{dubSrcPad}{string.Join(',', stretchFilters)}{strPad}");
+                filterChains.Add($"{dubSrcPad}{string.Join(',', sourceFilters)}{strPad}");
                 splitSourcePad = strPad;
             }
             else
@@ -1140,11 +1155,17 @@ public sealed class MediaPipelineCompiler
         SyncSettings sync,
         double remainingDelayMs,
         PipelineCompileOptions options,
-        string? extraTailFilter = null)
+        string? extraTailFilter = null,
+        string? volumeFilter = null)
     {
         List<string> filters = sync.HasStretch
             ? BuildStretchFilters(track, sync, options)
             : [];
+
+        if (!string.IsNullOrWhiteSpace(volumeFilter))
+        {
+            filters.Add(volumeFilter);
+        }
 
         if (remainingDelayMs > 0.5)
         {
@@ -1162,6 +1183,11 @@ public sealed class MediaPipelineCompiler
 
         return $"[{inputIndex}:{streamIndex}]{string.Join(',', filters)}{outputPad}";
     }
+
+    private static string? BuildVolumeFilter(OutputTrackConfig config) =>
+        config.HasActiveVolumeAdjustment
+            ? string.Create(CultureInfo.InvariantCulture, $"volume={config.VolumeGainFactor:0.###}")
+            : null;
 
     private static (TimeSpan? BaseSeek, List<TimelineAudioPiece> Pieces) ComputeTimelinePieces(
         MediaSource? primarySource,

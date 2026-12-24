@@ -390,4 +390,59 @@ public sealed class MediaPipelineCompilerTests
                 VideoMode: PreviewVideoCompareMode.OverlayWipe,
                 AdditionalSourceIdForVideo: additional.Id))));
     }
+
+    [Fact]
+    public void Compile_AudioVolumeWithinFivePercentDeadzone_PreservesLosslessCopy()
+    {
+        MediaSource primary = CreateMockSource(Guid.NewGuid(), "main.mkv", true, VideoTrack(0), AudioTrack(1, "eng", isDefault: true));
+        MediaSource additional = CreateMockSource(Guid.NewGuid(), "de.mkv", false, AudioTrack(0, "ger"));
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional, SyncSettings.Identity);
+
+        OutputTrackConfig enAudio = project.OutputTracks.Single(t => t.SourceId == primary.Id && t.SourceStreamIndex == 1);
+        OutputTrackConfig deAudio = project.OutputTracks.Single(t => t.SourceId == additional.Id && t.SourceStreamIndex == 0);
+        enAudio.VolumePercent = 96.0;  // -4% -> ignored
+        deAudio.VolumePercent = 104.5; // +4.5% -> ignored
+
+        var compiler = new MediaPipelineCompiler();
+        PipelineSpec exportSpec = compiler.Compile(project, new PipelineCompileOptions("C:/tmp/work"));
+        Assert.Null(exportSpec.FilterComplex);
+        Assert.All(exportSpec.OutputStreams, s => Assert.Contains("copy", s.CodecArgs));
+    }
+
+    [Fact]
+    public void Compile_AudioVolumeAtOrAboveFivePercent_AppliesVolumeInExportPreviewGapFillAndAbCompare()
+    {
+        MediaSource primary = CreateMockSource(Guid.NewGuid(), "main.mkv", true, VideoTrack(0), AudioTrack(1, "eng", isDefault: true));
+        MediaSource additional = CreateMockSource(Guid.NewGuid(), "de.mkv", false, AudioTrack(0, "ger"));
+
+        var project = new DubProject();
+        project.SetPrimarySource(primary);
+        project.AddAdditionalSource(additional, new SyncSettings(OffsetMs: 1500, FillGapsWithPrimaryAudio: true));
+
+        OutputTrackConfig enAudio = project.OutputTracks.Single(t => t.SourceId == primary.Id && t.SourceStreamIndex == 1);
+        OutputTrackConfig deAudio = project.OutputTracks.Single(t => t.SourceId == additional.Id && t.SourceStreamIndex == 0);
+        enAudio.VolumePercent = 95.0;  // -5% -> active
+        deAudio.VolumePercent = 135.0; // +35% -> active
+
+        var compiler = new MediaPipelineCompiler();
+        PipelineSpec exportSpec = compiler.Compile(project, new PipelineCompileOptions("C:/tmp/work"));
+
+        Assert.NotNull(exportSpec.FilterComplex);
+        Assert.Contains("volume=0.95", exportSpec.FilterComplex);
+        Assert.Contains("volume=1.35", exportSpec.FilterComplex);
+        // Dub volume scales dub stream BEFORE concat so prefix gap stays untouched
+        Assert.Contains("volume=1.35[str_out_1]", exportSpec.FilterComplex);
+
+        PipelineSpec previewSpec = compiler.Compile(project, new PipelineCompileOptions(
+            WorkingDirectory: "C:/tmp/work",
+            PreviewSeekTime: TimeSpan.FromSeconds(5),
+            PreviewCompare: new PreviewCompareOptions(enAudio.Id, deAudio.Id)));
+
+        Assert.NotNull(previewSpec.FilterComplex);
+        Assert.Contains("volume=0.95,aformat=sample_rates=48000:channel_layouts=mono", previewSpec.FilterComplex);
+        Assert.Contains("volume=1.35,aformat=sample_rates=48000:channel_layouts=mono", previewSpec.FilterComplex);
+    }
 }

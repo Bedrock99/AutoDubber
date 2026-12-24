@@ -204,3 +204,15 @@ Letzte Aktualisierung: **2026-11-27**
 - **Verifiziert**:
   - `dotnet build AutoDubber.slnx -c Release` mit `0` Warnungen und `0` Fehlern.
   - `dotnet test AutoDubber.slnx` mit `66/66` bestandenen Tests (inkl. realem FFmpeg-Pipeline-Integrationstest für Side-by-Side & Overlay-Wipe).
+
+---
+
+## v1.5.0 — Lautstärkeslider pro Audiospur (`done`)
+- **Umgesetzt**:
+  1. **Datenmodell & ≥ 5 %-Totbereich (`OutputTrackConfig.VolumePercent` / `HasActiveVolumeAdjustment`)**: Standard ist `100 %` (= Original). Erst ab mindestens `±5 %` Abweichung (`≤ 95 %` oder `≥ 105 %`) greift die Anpassung, sodass Werte dazwischen verlustfreies `-c:a copy` bewahren.
+  2. **Single-Pipeline-Integration (`MediaPipelineCompiler`)**: Wendet `volume=<faktor>` identisch in **Live-Vorschau**, **MKV-Export** sowie im **A/B Stereo-Compare** (`AppendCompareAudioStream`) an; bei *Fehlenden Ton mit Original-Audio füllen* wird der Spur-Stream sauber vor `concat` skaliert, sodass Original-Audio-Lücken unverändert bleiben.
+  3. **Desktop-UI & Batch (`OutputTrackViewModel`, `MainWindow.axaml`, `BatchTrackRule`, `EpisodeMatcher`)**: Kompakte Lautstärkezeile (`0–200 %` Slider, Statusanzeige inkl. `*`-Hinweis im `< 5 %`-Bereich, `↺`-Reset) unter jeder Audiospur sowie Mitnahme in `.autodubber.json` und Batch-Vorlagen.
+  4. **Version & Doku**: Auf **`1.5.0`** angehoben (`AutoDubber.Desktop.csproj`, `README.md`, `docs/`).
+- **Verifiziert**:
+  - `dotnet build AutoDubber.slnx -c Release` mit `0` Warnungen und `0` Fehlern.
+  - `dotnet test AutoDubber.slnx` mit `68/68` bestandenen Tests (inkl. `< 5 %`-Copy-Test, `volume`-Filter- & A/B-Compare-Test sowie `.autodubber.json`-Round-Trip).

@@ -1,6 +1,8 @@
 using System.Globalization;
+using Avalonia.Media;
 using AutoDubber.Core.Models;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 
 namespace AutoDubber.Desktop.ViewModels;
 
@@ -9,6 +11,9 @@ namespace AutoDubber.Desktop.ViewModels;
 /// </summary>
 public sealed partial class OutputTrackViewModel : ObservableObject
 {
+    private static readonly IBrush DefaultVolumeBrush = new SolidColorBrush(Color.Parse("#B4B8C4"));
+    private static readonly IBrush ActiveVolumeBrush = new SolidColorBrush(Color.Parse("#8ED0FF"));
+
     private readonly Action<bool> _onConfigChanged;
 
     public OutputTrackViewModel(
@@ -27,11 +32,13 @@ public sealed partial class OutputTrackViewModel : ObservableObject
         _outputTitle = config.OutputTitle ?? string.Empty;
         _isDefault = config.IsDefault;
         _isForced = config.IsForced;
+        _volumePercent = Math.Round(Math.Clamp(config.VolumePercent, 0.0, 200.0));
     }
 
     public OutputTrackConfig Config { get; }
     public MediaTrack SourceTrack { get; }
     public string SourceLabel { get; }
+    public bool IsAudioTrack => SourceTrack.Type == MediaTrackType.Audio;
 
     public string TypeLabel => SourceTrack.Type switch
     {
@@ -75,6 +82,25 @@ public sealed partial class OutputTrackViewModel : ObservableObject
     [ObservableProperty]
     private bool _isForced;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(VolumeDisplayText))]
+    [NotifyPropertyChangedFor(nameof(VolumeDisplayBrush))]
+    [NotifyPropertyChangedFor(nameof(IsVolumeNotDefault))]
+    private double _volumePercent;
+
+    public bool IsVolumeNotDefault => Math.Abs(VolumePercent - 100.0) >= 0.5;
+
+    public string VolumeDisplayText => Config.HasActiveVolumeAdjustment
+        ? string.Create(CultureInfo.InvariantCulture, $"{Math.Round(VolumePercent):0}%")
+        : IsVolumeNotDefault
+            ? string.Create(CultureInfo.InvariantCulture, $"{Math.Round(VolumePercent):0}%*")
+            : "100%";
+
+    public IBrush VolumeDisplayBrush => Config.HasActiveVolumeAdjustment ? ActiveVolumeBrush : DefaultVolumeBrush;
+
+    [RelayCommand]
+    private void ResetVolume() => VolumePercent = 100.0;
+
     partial void OnIsEnabledChanged(bool value)
     {
         Config.IsEnabled = value;
@@ -103,6 +129,22 @@ public sealed partial class OutputTrackViewModel : ObservableObject
     {
         Config.IsForced = value;
         _onConfigChanged(true);
+    }
+
+    partial void OnVolumePercentChanged(double value)
+    {
+        double clamped = Math.Clamp(value, 0.0, 200.0);
+        bool wasAdjusted = Config.HasActiveVolumeAdjustment;
+        double prevEffective = Config.VolumeGainFactor;
+
+        Config.VolumePercent = clamped;
+        bool nowAdjusted = Config.HasActiveVolumeAdjustment;
+        double nowEffective = Config.VolumeGainFactor;
+
+        if (wasAdjusted != nowAdjusted || (nowAdjusted && Math.Abs(prevEffective - nowEffective) >= 0.005))
+        {
+            _onConfigChanged(true);
+        }
     }
 
     private static string FormatChannels(int? channels, string? layout)

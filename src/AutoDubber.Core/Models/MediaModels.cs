@@ -245,6 +245,17 @@ public sealed class OutputTrackConfig
     public bool IsDefault { get; set; }
     public bool IsForced { get; set; }
     public SyncSettings? SyncOverride { get; set; }
+
+    /// <summary>
+    /// Audio track volume percentage (100 = original). Only deviations of at least 5% trigger re-encoding.
+    /// </summary>
+    public double VolumePercent { get; set; } = 100.0;
+
+    public bool HasActiveVolumeAdjustment => Math.Abs(VolumePercent - 100.0) >= 5.0;
+
+    public double VolumeGainFactor => HasActiveVolumeAdjustment
+        ? Math.Clamp(VolumePercent, 0.0, 200.0) / 100.0
+        : 1.0;
 }
 
 /// <summary>

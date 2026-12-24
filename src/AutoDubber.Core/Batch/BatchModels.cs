@@ -41,7 +41,8 @@ public sealed record BatchTrackRule(
     string? OutputLanguage,
     string? OutputTitle,
     bool IsDefault,
-    bool IsForced);
+    bool IsForced,
+    double VolumePercent = 100.0);
 
 /// <summary>
 /// Represents one episode pair / project queued for batch auto-sync and/or MKV export.
