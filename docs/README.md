@@ -22,7 +22,7 @@
 
 ## Aktueller Stand (Snapshot)
 
-- **Aktuelle Phase**: **v1.6.0 / M7 abgeschlossen** (Schnitt-Zeitpunkte auf der Zeitleiste inkl. Millisekunden per `-10s…+10s` / `±10 ms` & *Schnitt an Playhead setzen* verschiebbar; Lautstärkeslider pro Audiospur ab `±5 %` Abweichung in Vorschau, A/B-Compare, MKV-Export & Batch-Vorlagen; Dual-Video-Vergleich in der Live-Vorschau, A/B-Stereo-Compare im Audio-Dropdown, farbige Delay-Segment-Leiste mit aktivem Live-Rahmen sowie Batch-Workflow & Export-Queue aus M7 und 3-stufiger C#-KI-/FFT-Auto-Sync aus M6/`v1.3.0`).
+- **Aktuelle Phase**: **v1.6.1 / M7 abgeschlossen** (Relative `.autodubber.json`-Pfade bei Ablage neben der Hauptdatei bzw. absolute Pfade in fremden Ordnern inkl. Speichern-Dialog im Ordner der Hauptdatei; Schnitt-Zeitpunkte auf der Zeitleiste inkl. Millisekunden verschiebbar; Lautstärkeslider pro Audiospur ab `±5 %` Abweichung; Dual-Video-Vergleich & A/B-Stereo-Compare in der Live-Vorschau; Batch-Workflow & Export-Queue aus M7 und 3-stufiger C#-KI-/FFT-Auto-Sync aus M6/`v1.3.0`).
 - **Alle geplanten Meilensteine (M0–M7)**: **`done`**
 - **Verifizierte Umgebung**:
   - `.NET SDK`: `10.0.401`
@@ -30,7 +30,7 @@
   - `libmpv`: unter Windows via NuGet-Paket `Endpne.LibMPV.Windows 0.41.0` (`libmpv/win-x64/libmpv-2.dll`, Ladetest erfolgreich); unter Linux/macOS über System-`libmpv` (`libmpv.so.2` / `libmpv.2.dylib`)
   - **Lokale C#-KI-Backends**: `Whisper.net 1.9.1` (+ `Runtime` / `Runtime.Vulkan`) & `Microsoft.ML.OnnxRuntime.DirectML 1.24.4` (Modelle on-demand nach `%LOCALAPPDATA%\AutoDubber\models`)
 - **Code-Status**:
-  - `AutoDubber.slnx` mit `AutoDubber.Core`, `AutoDubber.Desktop` (`AutoDubber.exe` v1.6.0, Fenstertitel `AutoDubber - v<Version>`, Avalonia `11.3.23`, `CommunityToolkit.Mvvm` `8.4.2`) und `AutoDubber.Core.Tests` (`68/68` Tests bestanden), plus Windows-Installer (`installer/AutoDubber.iss`, `create_installer.bat`) & Tag-Release-Workflow (`.github/workflows/release.yml`).
+  - `AutoDubber.slnx` mit `AutoDubber.Core`, `AutoDubber.Desktop` (`AutoDubber.exe` v1.6.1, Fenstertitel `AutoDubber - v<Version>`, Avalonia `11.3.23`, `CommunityToolkit.Mvvm` `8.4.2`) und `AutoDubber.Core.Tests` (`70/70` Tests bestanden), plus Windows-Installer (`installer/AutoDubber.iss`, `create_installer.bat`) & Tag-Release-Workflow (`.github/workflows/release.yml`).
 
 ---
 

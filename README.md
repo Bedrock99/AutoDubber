@@ -46,13 +46,13 @@ dotnet test
 
 ## Release-Build, Installer & Portable (Windows)
 
-Am einfachsten lokal mit installiertem **Inno Setup 6/7** über [`create_installer.bat`](./create_installer.bat) (erzeugt z. B. `dist/AutoDubber-v1.6.0-win-x64-portable.zip` + `dist/AutoDubber-v1.6.0-win-x64-setup.exe`; Inno Setup liest die Version automatisch direkt aus `AutoDubber.exe`):
+Am einfachsten lokal mit installiertem **Inno Setup 6/7** über [`create_installer.bat`](./create_installer.bat) (erzeugt z. B. `dist/AutoDubber-v1.6.1-win-x64-portable.zip` + `dist/AutoDubber-v1.6.1-win-x64-setup.exe`; Inno Setup liest die Version automatisch direkt aus `AutoDubber.exe`):
 
 ```bat
 create_installer.bat
 ```
 
-Bei jedem neuen Git-Versions-Tag (`v*`, z. B. `v1.6.0`) baut [`.github/workflows/release.yml`](./.github/workflows/release.yml) automatisch Setup-`.exe`, Portable-`.zip` & `SHA256SUMS.txt` und veröffentlicht ein GitHub Release.
+Bei jedem neuen Git-Versions-Tag (`v*`, z. B. `v1.6.1`) baut [`.github/workflows/release.yml`](./.github/workflows/release.yml) automatisch Setup-`.exe`, Portable-`.zip` & `SHA256SUMS.txt` und veröffentlicht ein GitHub Release.
 
 Manuelle Single-EXE / Cross-Platform-Builds:
 

@@ -227,3 +227,14 @@ Letzte Aktualisierung: **2026-11-27**
 - **Verifiziert**:
   - `dotnet build AutoDubber.slnx -c Release` mit `0` Warnungen und `0` Fehlern.
   - `dotnet test AutoDubber.slnx` mit `68/68` bestandenen Tests.
+
+---
+
+## v1.6.1 — Relative Projektpfade & Save-Dialog-Startordner (Fix) (`done`)
+- **Umgesetzt**:
+  1. **Relative/Absolute Pfade in `.autodubber.json` (`ProjectSerializer`)**: Liegt die Projektdatei im selben Ordner wie die Hauptdatei, werden `PrimarySource`, `AdditionalSources` und `LastOutputPath` automatisch relativ zur Projektdatei gespeichert und beim Laden aufgelöst (Ordner bleiben portabel); liegt die Projektdatei in einem anderen Ordner, werden weiterhin absolute Pfade gespeichert.
+  2. **Save-Dialog startet im Ordner der Hauptdatei (`MainWindow.axaml.cs`, `MainWindowViewModel.cs`)**: `Projekt speichern unter…` und das erstmalige Speichern starten stets direkt im Verzeichnis der Hauptdatei (mit `<Hauptdateiname>.autodubber.json` als Vorschlag) statt im zuletzt genutzten Explorer-Ordner; Laden einer neuen Hauptdatei setzt `CurrentProjectPath` sauber zurück.
+  3. **Version & Doku**: Auf **`1.6.1`** angehoben (`AutoDubber.Desktop.csproj`, `README.md`, `docs/`).
+- **Verifiziert**:
+  - `dotnet build AutoDubber.slnx -c Release` mit `0` Warnungen und `0` Fehlern.
+  - `dotnet test AutoDubber.slnx` mit `70/70` bestandenen Tests (inkl. Relativ-Pfad-Ordnerverschiebungstest & Absolut-Pfad-Test).

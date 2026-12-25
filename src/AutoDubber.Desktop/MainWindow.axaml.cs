@@ -157,10 +157,16 @@ public partial class MainWindow : Window
 
     private async void OnBrowseOutputClick(object? sender, RoutedEventArgs e)
     {
+        string? startDir = !string.IsNullOrWhiteSpace(_viewModel.OutputMkvPath)
+            ? Path.GetDirectoryName(_viewModel.OutputMkvPath)
+            : _viewModel.PrimarySourceDirectory;
+        IStorageFolder? startFolder = await TryGetStorageFolderAsync(startDir);
+
         IStorageFile? file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "Ziel-MKV festlegen",
             DefaultExtension = "mkv",
+            SuggestedStartLocation = startFolder,
             SuggestedFileName = string.IsNullOrWhiteSpace(_viewModel.OutputMkvPath)
                 ? "output.mkv"
                 : Path.GetFileName(_viewModel.OutputMkvPath),
@@ -195,12 +201,15 @@ public partial class MainWindow : Window
     {
         string suggestedName = !string.IsNullOrWhiteSpace(_viewModel.CurrentProjectPath)
             ? Path.GetFileName(_viewModel.CurrentProjectPath)
-            : "project.autodubber.json";
+            : _viewModel.DefaultProjectFileName;
+
+        IStorageFolder? startFolder = await TryGetStorageFolderAsync(_viewModel.PrimarySourceDirectory);
 
         IStorageFile? file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "AutoDubber-Projekt speichern unter",
             DefaultExtension = "autodubber.json",
+            SuggestedStartLocation = startFolder,
             SuggestedFileName = suggestedName,
             FileTypeChoices = [new FilePickerFileType("AutoDubber Project") { Patterns = ["*.autodubber.json", "*.json"] }]
         });
@@ -209,6 +218,23 @@ public partial class MainWindow : Window
         if (path is not null)
         {
             await _viewModel.SaveProjectAsync(path);
+        }
+    }
+
+    private async Task<IStorageFolder?> TryGetStorageFolderAsync(string? directoryPath)
+    {
+        if (string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            return await StorageProvider.TryGetFolderFromPathAsync(directoryPath);
+        }
+        catch
+        {
+            return null;
         }
     }
 

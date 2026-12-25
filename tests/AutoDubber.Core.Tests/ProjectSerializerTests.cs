@@ -134,4 +134,90 @@ public sealed class ProjectSerializerTests
             if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task SaveToFileAsync_NextToPrimaryUsesRelativePaths_AndRelocatingFolderStillLoadsCleanly()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"autodubber_rel_{Guid.NewGuid():N}");
+        string dirA = Path.Combine(tempRoot, "EpFolderA");
+        string dirB = Path.Combine(tempRoot, "EpFolderB");
+        Directory.CreateDirectory(dirA);
+
+        try
+        {
+            string primPath = Path.Combine(dirA, "episode.mkv");
+            string subDir = Path.Combine(dirA, "Audio");
+            Directory.CreateDirectory(subDir);
+            string addPath = Path.Combine(subDir, "dub_de.mkv");
+            string outPath = Path.Combine(dirA, "episode.AutoDubber.mkv");
+            File.WriteAllText(primPath, "v");
+            File.WriteAllText(addPath, "a");
+
+            MediaSource primSrc = FFprobeInspector.ParseJson(ProbeTemplate, primPath, isPrimary: true);
+            MediaSource addSrc = FFprobeInspector.ParseJson(ProbeTemplate, addPath, isPrimary: false);
+
+            var project = new DubProject();
+            project.SetPrimarySource(primSrc);
+            project.AddAdditionalSource(addSrc);
+
+            string projPathA = Path.Combine(dirA, "episode.autodubber.json");
+            await ProjectSerializer.SaveToFileAsync(projPathA, project, lastOutputPath: outPath);
+
+            string json = await File.ReadAllTextAsync(projPathA);
+            Assert.DoesNotContain("EpFolderA", json);
+            Assert.Contains("\"episode.mkv\"", json);
+            Assert.Contains(Path.Combine("Audio", "dub_de.mkv").Replace("\\", "\\\\"), json);
+            Assert.Contains("\"episode.AutoDubber.mkv\"", json);
+
+            // Simulate moving/renaming the entire episode directory to dirB
+            Directory.Move(dirA, dirB);
+            string projPathB = Path.Combine(dirB, "episode.autodubber.json");
+            (DubProject loadedB, _, _, string? loadedOutB) = await ProjectSerializer.LoadFromFileAsync(projPathB);
+
+            Assert.Equal(Path.GetFullPath(Path.Combine(dirB, "episode.mkv")), loadedB.PrimarySource!.FilePath);
+            Assert.Equal(Path.GetFullPath(Path.Combine(dirB, "Audio", "dub_de.mkv")), loadedB.AdditionalSources[0].Source.FilePath);
+            Assert.Equal(Path.GetFullPath(Path.Combine(dirB, "episode.AutoDubber.mkv")), loadedOutB);
+            Assert.Empty(ProjectSerializer.FindMissingMediaFiles(loadedB));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SaveToFileAsync_OutsidePrimaryDirectoryUsesAbsolutePaths()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"autodubber_abs_{Guid.NewGuid():N}");
+        string mediaDir = Path.Combine(tempRoot, "Media");
+        string otherProjDir = Path.Combine(tempRoot, "Projects");
+        Directory.CreateDirectory(mediaDir);
+        Directory.CreateDirectory(otherProjDir);
+
+        try
+        {
+            string primPath = Path.Combine(mediaDir, "main.mkv");
+            string addPath = Path.Combine(mediaDir, "de.mkv");
+            string outPath = Path.Combine(mediaDir, "out.mkv");
+
+            MediaSource primSrc = FFprobeInspector.ParseJson(ProbeTemplate, primPath, isPrimary: true);
+            MediaSource addSrc = FFprobeInspector.ParseJson(ProbeTemplate, addPath, isPrimary: false);
+
+            var project = new DubProject();
+            project.SetPrimarySource(primSrc);
+            project.AddAdditionalSource(addSrc);
+
+            string projPath = Path.Combine(otherProjDir, "custom.autodubber.json");
+            await ProjectSerializer.SaveToFileAsync(projPath, project, lastOutputPath: outPath);
+
+            string json = await File.ReadAllTextAsync(projPath);
+            Assert.Contains(Path.GetFullPath(primPath).Replace("\\", "\\\\"), json);
+            Assert.Contains(Path.GetFullPath(addPath).Replace("\\", "\\\\"), json);
+            Assert.Contains(Path.GetFullPath(outPath).Replace("\\", "\\\\"), json);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
 }

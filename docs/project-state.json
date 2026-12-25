@@ -2,9 +2,9 @@
   "schemaVersion": "1.0.0",
   "project": {
     "name": "AutoDubber",
-    "version": "1.6.0",
+    "version": "1.6.1",
     "description": "Cross-platform .NET 10 tool for muxing a high-quality primary video with additional audio/subtitle tracks, featuring offset/stretch sync and a unified FFmpeg pipeline for both live preview and final MKV export.",
-    "lastUpdated": "2026-12-24T22:57:00+01:00",
+    "lastUpdated": "2026-12-25T15:35:00+01:00",
     "currentPhase": "milestone_7_completed",
     "currentMilestoneId": "M7",
     "nextMilestoneId": null
@@ -48,8 +48,8 @@
     },
     "lastVerifiedTests": {
       "command": "dotnet test AutoDubber.slnx --verbosity minimal",
-      "total": 68,
-      "passed": 68,
+      "total": 70,
+      "passed": 70,
       "failed": 0
     }
   },

@@ -528,6 +528,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
         });
     }
 
+    public string? PrimarySourceDirectory => _project.PrimarySource is { } p && !string.IsNullOrWhiteSpace(p.FilePath)
+        ? Path.GetDirectoryName(Path.GetFullPath(p.FilePath))
+        : null;
+
+    public string DefaultProjectFileName => _project.PrimarySource is { } p && !string.IsNullOrWhiteSpace(p.FilePath)
+        ? $"{Path.GetFileNameWithoutExtension(p.FilePath)}.autodubber.json"
+        : "project.autodubber.json";
+
     public async Task LoadPrimaryFileAsync(string filePath)
     {
         if (!IsEditorIdle) return;
@@ -538,6 +546,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IAsyncDispos
             MediaSource source = await inspector.InspectAsync(filePath, isPrimary: true);
 
             _project.SetPrimarySource(source);
+            CurrentProjectPath = null;
             _primaryWaveformCache = null;
             ApplyPrimaryMetadataToUi(source);
 
